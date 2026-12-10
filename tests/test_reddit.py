@@ -412,5 +412,112 @@ class TestRedditJSON(unittest.TestCase):
         asyncio.run(_test())
 
 
+class TestArcticShiftAdapter(unittest.TestCase):
+    """Arctic Shift -> Reddit JSON adapter: post id extraction, tree
+    passthrough, and end-to-end markdown rendering."""
+
+    def test_extract_post_id_from_url(self):
+        from app.reddit import extract_post_id_from_url
+        self.assertEqual(extract_post_id_from_url("https://www.reddit.com/r/AskReddit/comments/1y9o2ei/what_is_one_thing/"), "1y9o2ei")
+        self.assertEqual(extract_post_id_from_url("https://old.reddit.com/r/x/comments/abc123/title/"), "abc123")
+        self.assertEqual(extract_post_id_from_url("https://www.reddit.com/comments/1tq9vxo/"), "1tq9vxo")
+        self.assertEqual(extract_post_id_from_url("https://www.reddit.com/r/x/"), "")
+        self.assertEqual(extract_post_id_from_url("https://www.reddit.com/search?q=x"), "")
+        self.assertEqual(extract_post_id_from_url(""), "")
+
+    def test_arctic_shift_to_reddit_json_shape(self):
+        from app.reddit import arctic_shift_to_reddit_json, parse_reddit_json
+        post = {
+            "id": "1y9o2ei",
+            "title": "Test thread",
+            "subreddit_name_prefixed": "r/testsub",
+            "author": "alice",
+            "score": 10,
+            "num_comments": 2,
+            "created_utc": 1796083195,
+            "selftext": "body text",
+            "permalink": "/r/testsub/comments/1y9o2ei/test_thread/",
+            "url": "https://www.reddit.com/r/testsub/comments/1y9o2ei/test_thread/",
+        }
+        tree = [
+            {
+                "kind": "t1",
+                "data": {
+                    "id": "c1",
+                    "author": "bob",
+                    "body": "first comment",
+                    "score": 5,
+                    "created_utc": 1796083200,
+                    "replies": {
+                        "kind": "Listing",
+                        "data": {"children": [
+                            {"kind": "t1", "data": {"id": "c2", "author": "carol", "body": "reply", "score": 1, "created_utc": 1796083300}},
+                        ]},
+                    },
+                },
+            },
+            {"kind": "t1", "data": {"id": "c3", "author": "dave", "body": "second", "score": 2, "created_utc": 1796083400}},
+        ]
+        raw = arctic_shift_to_reddit_json(post, tree)
+        # Shape contract: two-element list, Listing blocks, t3 + t1 children.
+        self.assertIsInstance(raw, list)
+        self.assertEqual(len(raw), 2)
+        self.assertEqual(raw[0]["kind"], "Listing")
+        self.assertEqual(raw[0]["data"]["children"][0]["kind"], "t3")
+        self.assertEqual(raw[1]["data"]["children"][0]["kind"], "t1")
+
+        content, title = parse_reddit_json(raw)
+        self.assertEqual(title, "Test thread")
+        self.assertIn("# Test thread", content)
+        self.assertIn("first comment", content)
+        self.assertIn("reply", content)
+        self.assertIn("second", content)
+        self.assertIn("## Comments", content)
+
+    def test_arctic_shift_empty_tree_renders_post_only(self):
+        from app.reddit import arctic_shift_to_reddit_json, parse_reddit_json
+        post = {
+            "id": "1y9o2ei",
+            "title": "No comments",
+            "subreddit_name_prefixed": "r/testsub",
+            "author": "alice",
+            "score": 1,
+            "num_comments": 0,
+            "created_utc": 1796083195,
+            "selftext": "",
+            "url": "https://www.reddit.com/r/testsub/comments/1y9o2ei/no_comments/",
+        }
+        raw = arctic_shift_to_reddit_json(post, [])
+        content, title = parse_reddit_json(raw)
+        self.assertEqual(title, "No comments")
+        self.assertNotIn("## Comments", content)
+
+    def test_arctic_shift_tier_disabled_returns_none(self):
+        import asyncio
+        from unittest.mock import Mock
+        from app.extract import _try_arctic_shift_extract
+
+        async def _run():
+            cfg = Mock()
+            cfg.extract.reddit_arctic_shift = False
+            result = await _try_arctic_shift_extract(cfg, "https://www.reddit.com/r/x/comments/1y9o2ei/t/", 30)
+            self.assertIsNone(result)
+
+        asyncio.run(_run())
+
+    def test_arctic_shift_non_thread_url_returns_none(self):
+        import asyncio
+        from unittest.mock import Mock
+        from app.extract import _try_arctic_shift_extract
+
+        async def _run():
+            cfg = Mock()
+            cfg.extract.reddit_arctic_shift = True
+            result = await _try_arctic_shift_extract(cfg, "https://www.reddit.com/r/x/", 30)
+            self.assertIsNone(result)
+
+        asyncio.run(_run())
+
+
 if __name__ == "__main__":
     unittest.main()

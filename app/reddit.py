@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Tuple
+from typing import Any, Dict, Tuple
 from urllib.parse import urlparse
 
 
@@ -191,6 +191,38 @@ def parse_reddit_json(raw_json: Any) -> Tuple[str, str]:
 
     markdown_text = "\n".join(body_parts)
     return markdown_text, title
+
+
+def extract_post_id_from_url(url: str) -> str:
+    """Extract the Reddit post ID from a canonical /comments/ URL.
+
+    Handles /r/<sub>/comments/<id>/<slug> and /comments/<id>/... forms.
+    Returns "" when the URL is not a thread permalink."""
+    if not url:
+        return ""
+    match = re.search(r"/comments/([0-9a-z]{5,7})", url, flags=re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def arctic_shift_to_reddit_json(post: Dict[str, Any], tree: list) -> Any:
+    """Adapt an Arctic Shift posts/ids + comments/tree response into the
+    two-element list shape parse_reddit_json expects:
+    [post_listing, comments_listing].
+
+    Arctic Shift returns flat comment trees with nested replies already in
+    the Reddit shape (kind=t1, data.replies.data.children), so the comments
+    block is passed through as-is. ``kind: more`` collapse stubs are kept
+    (parse_reddit_json ignores non-t1 kinds)."""
+    post_children = [{"kind": "t3", "data": post}]
+    comment_children = [
+        {"kind": item.get("kind", "t1"), "data": item.get("data", {})}
+        for item in tree
+        if isinstance(item, dict)
+    ]
+    return [
+        {"kind": "Listing", "data": {"children": post_children}},
+        {"kind": "Listing", "data": {"children": comment_children}},
+    ]
 
 
 def strip_reddit_ads_from_html(html: str) -> str:

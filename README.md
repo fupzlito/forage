@@ -36,8 +36,9 @@ Everything built on top of commit `93920b3` has been vibecoded to transform Fora
 - ⚡ **Real-Time SSE Streaming**:
   - `POST /extract` with `stream: true` or `Accept: text/event-stream` progressively streams extracted URLs as Server-Sent Events as soon as each finishes.
   - `POST /v1/chat/completions` with `stream: true` progressively streams tool execution chunks directly to OpenAI clients and OpenWebUI.
-- 🎯 **Advanced 3-Tier Reddit Extraction Engine**:
-  - **Tier 1 (`reddit+json`)**: High-throughput direct JSON API with Akamai-compliant `Sec-Fetch-*` navigation headers, intra-call rate throttling (0.75s), and rate-limit cooldown. Extracts full threads or multi-post feeds in **<1s** with ~0% CPU/RAM.
+- 🎯 **Advanced Multi-Tier Reddit Extraction Engine**:
+  - **Tier 1 (`reddit+json`)**: High-throughput direct JSON API with Akamai-compliant `Sec-Fetch-*` navigation headers, intra-call rate throttling (0.75s), and rate-limit cooldown. Extracts full threads or multi-post feeds in **<1s** with ~0% CPU/RAM. Note: logged-out `.json` is blocked by Reddit since May 2026; Tier 1 needs a session cookie (`FORAGE_REDDIT_SESSION`).
+  - **Tier 1.5 (`reddit+arctic`)**: Arctic Shift archive API (arctic-shift.photon-reddit.com) for thread comments. No auth, no cookies, near-real-time archive; the default fallback when Tier 1 is blocked. On by default (`reddit_arctic_shift: true`).
   - **Tier 2 (`reddit+mirror`)**: Redlib / SafeReddit mirror failover with 4.0s fast timeout and instant 404 detection.
   - **Tier 3 (`browser+readability`)**: Scrapling browser fallback with semantic `<h1>` titles, `<p>Posted by u/...` author tags, dynamic comment depth hierarchy (`h3`-`h6`), multi-post feed card wrappers, and websocket `networkidle` bypass.
   - **Deep Markdown Cleanup**: Aggressively strips Reddit navigation bars, chat buttons, repost nudges, sort pills, avatar embeds, and UI noise.
@@ -84,7 +85,7 @@ OpenWebUI / Hermes / LLM Agents
    ├── In-Memory LRU Cache        (Dynamic pre-truncation slice cache)
    ├── Extraction Engine
    │   ├── Document Parser        (PDF, DOCX, XLSX, PPTX, RTF from raw bytes)
-   │   ├── Reddit 3-Tier Pipeline (Tier 1: .json API → Tier 2: Redlib → Tier 3: Scrapling Browser)
+   │   ├── Reddit Multi-Tier Pipeline (Tier 1: .json API → Tier 1.5: Arctic Shift → Tier 2: Redlib → Tier 3: Scrapling Browser)
    │   ├── Static Extractor       (httpx + trafilatura markdown)
    │   └── Browser Extractor      (Scrapling / Playwright / Mozilla Readability.js)
    └── SearXNG Client             (Engine suspension, deduplication, snippet caps)
@@ -133,6 +134,7 @@ services:
 #     - FORAGE_REDDIT_SESSION="your_session_cookie_here"     # optional: logged-in reddit session (quote string to escape special characters)
 #     - FORAGE_REDDIT_TOKEN_V2="your_token_v2_cookie_here"   # optional: reddit token_v2 cookie (quote string to escape special characters)
 #     - FORAGE_REDDIT_MIRROR=your-redlib-host  # tier 2 redlib mirror (set to enable tier 2)
+#     - FORAGE_REDDIT_ARCTIC_SHIFT=true        # tier 1.5 Arctic Shift archive for thread comments (default true)
       - FORAGE_AUTH_ENABLED=false              # set true if exposing to the public internet
       - FORAGE_API_KEYS=your_api_key_here      # comma-separated keys when auth is enabled
       - FORAGE_REQUIRE_MAX_CHARS=false         # require LLMs to pass character budget per URL
@@ -343,6 +345,7 @@ All settings can be dynamically overridden via Docker environment variables with
 | `FORAGE_REDDIT_TOKEN_V2` | Authenticated `token_v2` cookie for Reddit JSON API (enclose in quotes `"..."`) | `""` |
 | `FORAGE_REDDIT_COOKIES` | Full raw Reddit cookie string (`k=v, k2=v2`, enclose in quotes) | - |
 | `FORAGE_REDDIT_MIRROR` | Tier 2 redlib mirror (set to enable tier 2; all public mirrors are Anubis/Turnstile-blocked) | `null` |
+| `FORAGE_REDDIT_ARCTIC_SHIFT` | Tier 1.5 Arctic Shift archive API for thread comments (`true`/`false`) | `true` |
 | `FORAGE_EXTRACT_MAX_DOCUMENT_SIZE` | Max size for document downloads in MB (PDF/DOCX/XLSX/PPTX/RTF) | `150` |
 | `FORAGE_EXTRACT_MAX_WEBPAGE_SIZE` | Max size for static HTML responses in MB | `50` |
 | `FORAGE_YOUTUBE_API_KEY` / `YOUTUBE_API_KEY` | Google YouTube Data API v3 key; when set, enables the `youtube_search` tool | `""` |

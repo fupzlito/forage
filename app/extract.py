@@ -35,7 +35,9 @@ from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
 from .reddit import (
+    arctic_shift_to_reddit_json,
     clean_reddit_markdown,
+    extract_post_id_from_url,
     make_reddit_status_result,
     normalize_reddit_url,
     parse_reddit_json,
@@ -296,6 +298,9 @@ CHALLENGE_TITLES = [
     "ddos-guard",
     "sucuri",
     "website is using a security service",
+    # Reddit's logged-out gate (since May 2026): HTTP 200 + this title instead
+    # of the requested page. Without it a challenge page is treated as content.
+    "prove your humanity",
 ]
 # NOTE: "challenge-platform" is deliberately NOT a marker. Cloudflare injects
 # /cdn-cgi/challenge-platform/scripts/jsd/main.js into EVERY page it serves
@@ -620,6 +625,74 @@ def _reddit_mirror(config) -> Optional[str]:
     return config.extract.reddit_mirror
 
 
+_ARCTIC_SHIFT_BASE = "https://arctic-shift.photon-reddit.com"
+
+
+async def _try_arctic_shift_extract(
+    config: ForageConfig,
+    url: str,
+    timeout: int,
+) -> Optional[Dict[str, Any]]:
+    """Tier 1.5: Arctic Shift archive API for thread comments.
+
+    Runs only for /comments/ threads when Tier 1 (.json) is unavailable
+    (rate-limited, challenge-blocked, or no cookies). Arctic Shift keeps a
+    near-real-time archive of Reddit posts and comment trees with no auth
+    and no rate limits that block logged-out access.
+
+    Returns a result dict with method "reddit+arctic" or None to fall
+    through to the next tier (mirror / browser)."""
+    if not config.extract.reddit_arctic_shift:
+        return None
+
+    post_id = extract_post_id_from_url(url)
+    if not post_id:
+        return None
+
+    try:
+        async with httpx.AsyncClient(timeout=min(timeout, 15)) as client:
+            # 1. Fetch the post metadata.
+            post_resp = await client.get(
+                f"{_ARCTIC_SHIFT_BASE}/api/posts/ids",
+                params={"ids": post_id},
+            )
+            if post_resp.status_code != 200:
+                logger.debug("Arctic Shift post lookup failed (HTTP %d) for %s", post_resp.status_code, url)
+                return None
+            post_data = post_resp.json().get("data", [])
+            if not post_data:
+                logger.debug("Arctic Shift has no post %s for %s", post_id, url)
+                return None
+            post = post_data[0]
+
+            # 2. Fetch the full comment tree.
+            tree_resp = await client.get(
+                f"{_ARCTIC_SHIFT_BASE}/api/comments/tree",
+                params={"link_id": f"t3_{post_id}", "limit": 9999},
+            )
+            if tree_resp.status_code != 200:
+                logger.debug("Arctic Shift tree fetch failed (HTTP %d) for %s", tree_resp.status_code, url)
+                return None
+            tree = tree_resp.json().get("data", [])
+
+            # 3. Adapt to the Reddit .json shape and parse.
+            raw_json = arctic_shift_to_reddit_json(post, tree)
+            markdown_content, title = parse_reddit_json(raw_json)
+            if not markdown_content:
+                return None
+
+            logger.info("Arctic Shift served thread %s (%d comments)", post_id, len(tree))
+            return {
+                "title": title,
+                "content": markdown_content,
+                "raw_content": markdown_content,
+                "method": "reddit+arctic",
+            }
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Arctic Shift tier failed for %s: %s", url, exc)
+        return None
+
+
 async def _try_reddit_extract(
     config: ForageConfig,
     url: str,
@@ -680,7 +753,20 @@ async def _try_reddit_extract(
             await _throttle_reddit_request()
             async with httpx.AsyncClient(timeout=min(timeout, 8), headers=headers, cookies=cookies, follow_redirects=True) as client:
                 resp = await client.get(json_url)
-                if resp.status_code in (403, 404, 200) and resp.text:
+                # Reddit's logged-out gate (since May 2026): HTTP 200 with a
+                # "Prove your humanity" reCAPTCHA page instead of JSON. The
+                # same block behind 403/429 rate limits: enter cooldown so we
+                # stop hammering the endpoint, and log loudly (this used to be
+                # silent: resp.json() threw, was logged at debug, fell through).
+                resp_title = _extract_title(resp.text) if resp.text else ""
+                if resp.status_code == 200 and looks_like_challenge(resp.text, resp_title):
+                    logger.warning(
+                        "Reddit Tier 1 (.json) blocked by challenge page (%s) for %s; "
+                        "entering cooldown and falling back to the next tier",
+                        resp_title or "unknown", url,
+                    )
+                    _set_reddit_json_cooldown(30.0)
+                elif resp.status_code in (403, 404, 200) and resp.text:
                     try:
                         data = resp.json()
                         if isinstance(data, dict):
@@ -729,9 +815,10 @@ async def _try_reddit_extract(
                                 "method": "reddit+json",
                             }
                     except Exception as parse_err:  # noqa: BLE001
-                        logger.debug("Reddit JSON parse failed: %s", parse_err)
+                        logger.warning("Reddit Tier 1 (.json) returned unparseable content for %s: %s", url, parse_err)
 
                 if resp.status_code in (403, 429):
+                    logger.warning("Reddit Tier 1 (.json) rate-limited/blocked (HTTP %d) for %s; entering 30s cooldown", resp.status_code, url)
                     _set_reddit_json_cooldown(30.0)
                 elif resp.status_code == 404:
                     sub_name = f"r/{path.split('/')[2]}" if path.startswith("/r/") and len(path.split("/")) > 2 else "Reddit Community"
@@ -753,6 +840,12 @@ async def _try_reddit_extract(
         "Referer": "https://www.reddit.com/",
     }
     clean_html_path = path.replace("/.json", "/").replace(".json", "")
+    # Redlib thread pages 403 unless the slash between subreddit and
+    # "comments" is percent-encoded (redlib-org/redlib#591):
+    # /r/x/comments/1abc  -> 403
+    # /r/x%2fcomments/1abc -> 200
+    if "/comments/" in clean_html_path:
+        clean_html_path = clean_html_path.replace("/comments/", "%2fcomments/", 1)
     mirror = (config.extract.reddit_mirror or "").strip().rstrip("/")
     if not mirror.startswith(("http://", "https://")):
         mirror = f"https://{mirror}"
@@ -915,6 +1008,15 @@ async def extract_url(
         reddit_result["url"] = original_url
         reddit_result["citation"] = f"[Source: {reddit_result['title']}]({original_url})"
         return reddit_result
+
+    # Tier 1.5: Arctic Shift archive for thread comments. Only reached when
+    # Tier 1/2 did not serve the thread (Reddit .json is logged-out-blocked
+    # since May 2026). Skipped for non-thread URLs (feeds, search, user pages).
+    arctic_result = await _try_arctic_shift_extract(config, url, effective_timeout)
+    if arctic_result is not None:
+        arctic_result["url"] = original_url
+        arctic_result["citation"] = f"[Source: {arctic_result['title']}]({original_url})"
+        return arctic_result
 
     # The extract engine (trafilatura vs readability) applies ONLY to browser
     # renders. It must NOT force the browser: pages that extract fine with

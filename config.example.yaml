@@ -65,6 +65,7 @@ extract:
   max_document_bytes: 150000000  # max size for document downloads (150 MB; env: FORAGE_EXTRACT_MAX_DOCUMENT_SIZE in MB)
   max_response_bytes: 50000000   # max size for static HTML responses (50 MB; env: FORAGE_EXTRACT_MAX_WEBPAGE_SIZE in MB)
   reddit_mirror: null        # tier 2 redlib mirror (set to a self-hosted redlib instance to enable tier 2)
+  reddit_arctic_shift: true  # tier 1.5: Arctic Shift archive API for thread comments (on by default; set false to disable)
 
   # Domain-specific overrides (override patterns match host and subdomains)
   domain_overrides:

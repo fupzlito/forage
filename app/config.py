@@ -73,6 +73,7 @@ DEFAULTS: Dict[str, Any] = {
         "max_document_bytes": 150_000_000,
         "max_response_bytes": 50_000_000,
         "reddit_mirror": None,
+        "reddit_arctic_shift": True,
     },
     "browser": {
         "engine": "scrapling",
@@ -217,6 +218,7 @@ class ExtractConfig:
     max_document_bytes: int = 150_000_000  # 150 MB cap for document downloads
     max_response_bytes: int = 50_000_000  # 50 MB cap for static HTML responses
     reddit_mirror: Optional[str] = None  # tier 2 redlib mirror (None = disabled)
+    reddit_arctic_shift: bool = True  # tier 1.5: Arctic Shift archive API for thread comments (None/disabled = off)
 
 
 @dataclass(frozen=True)
@@ -484,6 +486,8 @@ def _apply_env_overrides(merged: Dict[str, Any]) -> Dict[str, Any]:
             pass
     if "FORAGE_REDDIT_MIRROR" in os.environ:
         merged.setdefault("extract", {})["reddit_mirror"] = os.environ["FORAGE_REDDIT_MIRROR"].strip()
+    if "FORAGE_REDDIT_ARCTIC_SHIFT" in os.environ:
+        merged.setdefault("extract", {})["reddit_arctic_shift"] = _parse_bool(os.environ["FORAGE_REDDIT_ARCTIC_SHIFT"])
 
     # Cache
     if "FORAGE_CACHE_ENABLED" in os.environ:

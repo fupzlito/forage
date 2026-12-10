@@ -45,6 +45,9 @@ CHALLENGE_TITLES = (
     "attention required",
     "checking your browser",
     "verifying you are human",
+    # Reddit's logged-out gate (since May 2026): HTTP 200 + this title instead
+    # of the requested page.
+    "prove your humanity",
 )
 
 # Mozilla Readability.js (https://github.com/mozilla/readability), vendored at
