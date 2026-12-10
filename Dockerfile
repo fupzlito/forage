@@ -8,11 +8,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first (layer caching). Playwright downloads Chromium + system deps.
+# scrapling's stealth session (AsyncStealthySession) uses patchright internally,
+# so patchright's own Chromium build must be installed too, or the browser pool
+# fails to start at boot ("Executable doesn't exist at .../chromium-1248/...").
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
-    && playwright install --with-deps chromium
-    # To enable patchright anti-detection fork, uncomment below and in requirements.txt:
-    # && (patchright install chromium || true)
+    && playwright install --with-deps chromium \
+    && patchright install --with-deps chromium
 
 # Application code & templates
 COPY app/ app/
