@@ -133,5 +133,25 @@ class TestMarkdownTitle(unittest.TestCase):
         self.assertEqual(_markdown_title("nothing", "https://x.com/"), "X.com")
 
 
+class TestRedditBlockDetection(unittest.TestCase):
+    """Reddit's logged-out network-security block pages must be detected as
+    challenges (since May 2026 Reddit serves them instead of content)."""
+
+    def test_block_page_markers_detected(self):
+        from app.extract import looks_like_challenge
+        # Static 403 block page variant.
+        self.assertTrue(looks_like_challenge("<html><body>whoa there, pardner! network policy</body></html>", ""))
+        # JS-rendered browser block page variant.
+        self.assertTrue(looks_like_challenge("<html><body>You've been blocked by network security.</body></html>", ""))
+        # A normal page must NOT match.
+        self.assertFalse(looks_like_challenge("<html><body><article>real content</article></body></html>", "My Post"))
+
+    def test_block_page_title_not_a_challenge_title(self):
+        # The block pages carry no recognizable <title>; detection must come
+        # from the body markers, not the title list.
+        from app.extract import looks_like_challenge
+        self.assertTrue(looks_like_challenge("<html><head><title>Blocked</title></head><body>whoa there, pardner</body></html>", "Blocked"))
+
+
 if __name__ == "__main__":
     unittest.main()

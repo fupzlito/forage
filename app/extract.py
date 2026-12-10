@@ -312,6 +312,12 @@ CHALLENGE_MARKERS = [
     "cf-error-details",
     "protected by anubis",
     "anubis uses a proof-of-work",
+    # Reddit's logged-out network-security block (since May 2026). Two page
+    # variants: the static 403 ("whoa there, pardner" / network policy) and
+    # the JS-rendered browser block ("blocked by network security"). Without
+    # these the block page is returned as if it were content.
+    "whoa there, pardner",
+    "blocked by network security",
 ]
 
 
@@ -1167,6 +1173,29 @@ async def extract_url(
         return {"url": original_url, "error": "No content extracted"}
 
     title = readability_title or _extract_title(html)
+
+    # Reddit's logged-out network-security block (since May 2026): Reddit
+    # serves a block page instead of the requested content. Detect it before
+    # the generic challenge/solver path so we return a clear message instead
+    # of the block page text (and skip the wasteful solver retry, which also
+    # cannot get past a hard network block).
+    if "reddit.com" in original_url.lower():
+        low_content = content.lower()
+        if "blocked by network security" in low_content or "whoa there, pardner" in low_content:
+            logger.warning("%s -> Reddit network-security block page detected", url)
+            is_search = "/search" in (urlparse(original_url).path or "")
+            hint = (
+                "Reddit search is blocked for logged-out requests. Use the web_search tool with site:reddit.com to find posts, then extract individual thread URLs."
+                if is_search
+                else "Reddit is blocking logged-out requests from this server. Configure a Reddit session (FORAGE_REDDIT_SESSION / FORAGE_REDDIT_TOKEN_V2) or a tier 2 mirror to restore access."
+            )
+            return {
+                "url": original_url,
+                "title": title,
+                "method": method,
+                "error": f"Blocked by Reddit network security. {hint}",
+            }
+
     if looks_like_challenge(html, title):
         if config.browser.fallback_solver:
             # Last-resort retry: the scrapling built-in solver handles

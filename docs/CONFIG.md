@@ -131,6 +131,8 @@ extract:
 
 **Reddit note:** Tier 1 (`reddit.com/.json`) is only consistently efficient with a logged-in session (the `reddit_session` / `token_v2` cookies in the `domain_overrides` example above, or the `FORAGE_REDDIT_SESSION` / `FORAGE_REDDIT_TOKEN_V2` env vars). Since Reddit's May 2026 shutdown, logged-out `.json` requests return 403 or a "Prove your humanity" challenge page; the call then falls to Tier 1.5 (Arctic Shift archive, for thread comments, on by default), Tier 2 (Redlib mirror), and/or Tier 3 (stealth browser + Readability). That graceful degradation is intended; for sub-second thread pulls, set the session cookie.
 
+**Reddit search limitation:** Reddit's search pages (`/search`, `/r/<sub>/search`) are fully blocked for logged-out requests since May 2026 (JSON 403, HTML challenge, and the browser receives a "blocked by network security" page). Forage detects this block and returns a clear error directing the agent to use `web_search` with `site:reddit.com` to find posts, then extract individual thread URLs. To restore direct search extraction, configure a Reddit session cookie (Tier 1) or a tier 2 mirror.
+
 ## `browser`
 
 | Key | Default | Description |
