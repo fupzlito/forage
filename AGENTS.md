@@ -33,6 +33,8 @@ Single Python service (FastAPI + uvicorn), one container. Modules in `app/`:
 | `searxng_compat.py` | SearXNG-compatible read API: `GET /search` and `GET /` in SearXNG's envelope |
 | `mcp.py` | MCP endpoint (`POST /mcp`): JSON-RPC `initialize`/`ping`/`tools/list`/`tools/call` over `run_search`/`run_extract` |
 | `documents.py` | PDF/docx/xlsx/pptx/rtf extraction from raw bytes (never through the browser) |
+| `reddit.py` | Browserless Reddit provider: Arctic Shift archive, official `.json`, optional mirror tiers; declines to None so the generic flow takes over |
+| `solver.py` | Flaresolverr client: remote challenge solving when `browser.flaresolverr_url` is set |
 | `metrics.py` | Prometheus exposition (multiprocess merge) plus the SearXNG engine series |
 | `reqlog.py` | Append-only JSONL request log behind `GET /admin/requests` |
 | `netguard.py` | Outbound target policy and capped, checked downloads |
@@ -103,6 +105,16 @@ The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
   tool) get clean text. `false` returns raw HTML in `raw_content`.
 - **Auth optional (Bearer)**: `auth.enabled: false` default (local use + bind
   127.0.0.1). Keys via env, `hmac.compare_digest`. `/health` always open.
+- **Reddit is served browserless first** (`app/reddit.py`): Reddit blocks
+  logged-out datacenter access, so the provider tries the Arctic Shift
+  archive, the official `.json` endpoint, and an optional mirror before the
+  generic flow. Every tier declines to `None` on failure (never raises), so a
+  dead archive cannot break extraction. `reddit.enabled: false` opts out.
+- **Flaresolverr is an optional remote solver** (`app/solver.py`): when
+  `browser.flaresolverr_url` is set, a challenge page is offered to the
+  solver (one HTTP call, no local browser) before the local browser and
+  Scrapling solver. It is tried at most once per URL and never raises. It
+  solves passive challenges only, not interactive CAPTCHAs.
 
 ## API contract (critical, tested against the Hermes consumer)
 
@@ -112,7 +124,9 @@ The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
   (not the envelope): `{url, title, content, raw_content, method}`.
 - A URL that could not be extracted returns `{url, error}`.
 - `method` is one of `static`, `browser`, `browser+solver`, `browser+readability`,
-  or a document method (pdf/docx/xlsx/pptx/rtf).
+  `flaresolverr`, a Reddit provider method (`reddit+arctic`, `reddit+json`,
+  `reddit+mirror`, `reddit+forbidden`, `reddit+not_found`), or a document
+  method (pdf/docx/xlsx/pptx/rtf).
 
 ### Firecrawl compatibility layer (`app/firecrawl.py`)
 

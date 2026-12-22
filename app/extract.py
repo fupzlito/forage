@@ -1,12 +1,18 @@
 """Hybrid extraction: static HTTP first, browser fallback.
 
 Decision flow (config-driven):
-  1. domain override force_render | request force_render | wait_for -> browser
-  2. static fetch (httpx)
-  3. HTTP 403/429                                          -> browser
-  4. needs_browser_render(html, text): SPA markers | content density |
+  1. Reddit provider (app/reddit.py): browserless archive/API tiers for
+     reddit.com URLs, before any generic fetch
+  2. domain override force_render | request force_render | wait_for -> browser
+  3. static fetch (httpx)
+  4. HTTP 403/429                                          -> browser
+  5. needs_browser_render(html, text): SPA markers | content density |
      empty <main> | text < min_content_chars -> browser
-  5. otherwise deliver the static result
+  6. otherwise deliver the static result
+
+Challenge pages are offered to Flaresolverr first when
+browser.flaresolverr_url is configured (app/solver.py); the local browser
+and the scrapling solver remain the fallbacks.
 """
 
 from __future__ import annotations
@@ -27,6 +33,8 @@ from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
 from .netguard import DownloadTooLarge, TargetBlocked, ensure_allowed, get_following_redirects
+from .reddit import try_reddit_extract
+from .solver import try_flaresolverr
 
 logger = logging.getLogger(__name__)
 
@@ -632,6 +640,19 @@ def _scroll_steps_for(config: ForageConfig, scroll: bool) -> int:
     return max(config.browser.scroll_steps, 1)
 
 
+async def _attempt_flaresolverr(
+    config: ForageConfig,
+    url: str,
+    timeout: Optional[int],
+    attempted: bool,
+) -> Optional[str]:
+    """Call the remote solver once, when configured. Returns None when
+    Flaresolverr is disabled or this URL already had its one attempt."""
+    if attempted or not (config.browser.flaresolverr_url or "").strip():
+        return None
+    return await try_flaresolverr(config, url, timeout)
+
+
 async def extract_url(
     config: ForageConfig,
     pool: BrowserPool,
@@ -706,6 +727,14 @@ async def extract_url(
         if robots_error:
             return {"url": original_url, "error": robots_error}
 
+    # Reddit provider: browserless archive/API tiers for reddit.com URLs,
+    # tried before the generic flow. Declines (None) for non-Reddit URLs and
+    # when every enabled tier fails; the hybrid flow below then takes over.
+    reddit_result = await try_reddit_extract(config, url, effective_timeout)
+    if reddit_result is not None:
+        reddit_result["url"] = original_url
+        return reddit_result
+
     # Documents (pdf/docx/xlsx/pptx/rtf) are extracted from raw bytes -
     # never through the browser (Chromium renders PDFs poorly). Falls back
     # to the hybrid flow when the URL is not actually a document.
@@ -728,6 +757,7 @@ async def extract_url(
     native_markdown = False
     readability_title: Optional[str] = None
     readability_rendered = False
+    solver_attempted = False  # Flaresolverr is tried at most once per URL
 
     if not want_browser:
         html, status, fetched_url, content_type = await fetch_static(config, url, timeout=effective_timeout)
@@ -745,9 +775,19 @@ async def extract_url(
             want_browser = True
         elif html is not None and looks_like_challenge(html, _extract_title(html)):
             # Some anti-bot setups (e.g. Cloudflare managed challenge) answer
-            # 200 with a challenge page. Give the browser a shot before failing.
-            logger.info("%s -> static anti-bot challenge page, falling back to browser", url)
-            want_browser = True
+            # 200 with a challenge page. Try the remote solver first (cheap,
+            # no local browser), then the browser as fallback.
+            solved = await _attempt_flaresolverr(
+                config, url, effective_timeout, solver_attempted
+            )
+            solver_attempted = True
+            if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+                html = solved
+                method = "flaresolverr"
+                logger.info("%s -> challenge cleared by Flaresolverr (static path)", url)
+            else:
+                logger.info("%s -> static anti-bot challenge page, falling back to browser", url)
+                want_browser = True
         elif content_type == "text/markdown":
             # The server implements markdown negotiation and served native
             # markdown. Use it directly, skipping trafilatura conversion.
@@ -846,7 +886,28 @@ async def extract_url(
 
     title = readability_title or _extract_title(html)
     if looks_like_challenge(html, title):
-        if config.browser.fallback_solver:
+        # Remote solver first when configured: one HTTP call, no local
+        # browser session. The local scrapling solver below stays the
+        # last resort for interactive challenges.
+        solved = await _attempt_flaresolverr(
+            config, url, effective_timeout, solver_attempted
+        )
+        solver_attempted = True
+        if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+            html = solved
+            title = _extract_title(html)
+            method = "flaresolverr"
+            content, raw_content = _to_output(
+                html,
+                output_format,
+                readability_rendered,
+                effective_main,
+                config.extract.max_content_chars,
+                config.extract.raw_content_markdown,
+            )
+            if not content:
+                return {"url": original_url, "error": "No content extracted"}
+        if looks_like_challenge(html, title) and config.browser.fallback_solver:
             # Last-resort retry: the scrapling built-in solver handles
             # challenges (including interactive ones) that the page_action
             # poll cannot. Only pays the ~5s/page solver cost on failure.

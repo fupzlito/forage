@@ -26,11 +26,14 @@ shared with the other.
 | `session_max_age` | `21600` | Recycle the scrapling session after this many seconds of uptime (6 h). `0` disables. |
 | `close_pages_when_idle` | `true` | Close the scrapling session's warm tabs as soon as no render is in flight. A warm tab holds a renderer and decoded DOM (tens of MB); the response cache already prevents the re-render. |
 | `session_idle_timeout` | `120` | Close the whole scrapling session after this many idle seconds; the next render relaunches it. `0` never closes. |
+| `flaresolverr_url` | `""` | Remote [Flaresolverr](https://github.com/FlareSolverr/FlareSolverr) endpoint, e.g. `http://flaresolverr:8191`. When set, an anti-bot challenge page is offered to the solver (one HTTP call, no local browser) before the local browser and Scrapling solver are used. Empty disables it. Passive challenges only: interactive CAPTCHAs are not solved. |
+| `flaresolverr_timeout` | `25` | Seconds to wait for the solver before giving up and falling back to the local path. |
 | `search_engine_overrides` | `{}` | `provider: forage` only. Maps a search engine id to a browser engine id or an ordered fallback chain. **Only `playwright` and `patchright` are honored here** (they can be launched per search); other entries are dropped with a warning. For CDP browsers use `browser.search.cdp_url`. Example: `google: [playwright, patchright]`. |
 
 Validation: `min_idle` must not exceed `max_instances` (when the latter is
 positive); pool sizes and `scroll_steps` must be at least 0;
-`challenge_timeout` at least 0.
+`challenge_timeout` at least 0; `flaresolverr_url` must be empty or an
+`http(s)` URL; `flaresolverr_timeout` at least 0.
 
 ## Search browser (`browser.search.*`)
 

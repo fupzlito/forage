@@ -1,0 +1,94 @@
+"""Flaresolverr integration: remote anti-bot challenge solving.
+
+When ``browser.flaresolverr_url`` is set, challenge pages can be handed to a
+Flaresolverr instance (https://github.com/FlareSolverr/FlareSolverr) instead
+of spending a local browser or giving up. Flaresolverr runs its own browser
+on a host of your choice and returns the solved page HTML, which Forage then
+converts through the regular markdown pipeline.
+
+This is the passive-challenge path: it resolves interstitials (Cloudflare
+managed challenge, "verify you are human" pages) but does not solve
+interactive CAPTCHAs.
+
+API (v1):
+    POST {url}/v1  {"cmd": "request.get", "url": ..., "maxTimeout": ms}
+    -> {"status": "ok", "solution": {"response": "<html>", "status": 200}}
+
+Any failure (service down, unsupported page, timeout) returns None so the
+caller can fall back to the local browser path.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_TIMEOUT = 25
+
+
+def _endpoint(base: str) -> str:
+    """Normalize the configured URL to the Flaresolverr v1 endpoint."""
+    base = base.strip().rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return base
+
+
+async def try_flaresolverr(
+    config: Any, url: str, timeout: Optional[int] = None
+) -> Optional[str]:
+    """Fetch ``url`` through Flaresolverr; returns the solved HTML or None.
+
+    Returns None when the solver is not configured, unreachable, answers
+    with a non-ok status, or produces no HTML. Never raises: a broken
+    solver must not break extraction."""
+    base = getattr(config.browser, "flaresolverr_url", "") or ""
+    if not base:
+        return None
+
+    solver_timeout = getattr(config.browser, "flaresolverr_timeout", _DEFAULT_TIMEOUT)
+    request_timeout = int(timeout or solver_timeout)
+    payload = {
+        "cmd": "request.get",
+        "url": url,
+        "maxTimeout": request_timeout * 1000,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=request_timeout + 5) as client:
+            resp = await client.post(_endpoint(base), json=payload)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("Flaresolverr request failed for %s: %s", url, exc)
+        return None
+
+    if resp.status_code != 200:
+        logger.warning(
+            "Flaresolverr answered HTTP %d for %s", resp.status_code, url
+        )
+        return None
+
+    try:
+        data = resp.json()
+    except ValueError:
+        logger.warning("Flaresolverr returned a non-JSON body for %s", url)
+        return None
+
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        logger.debug(
+            "Flaresolverr did not solve %s: status=%r message=%r",
+            url, data.get("status") if isinstance(data, dict) else None,
+            data.get("message") if isinstance(data, dict) else None,
+        )
+        return None
+
+    solution = data.get("solution") or {}
+    html = solution.get("response") if isinstance(solution, dict) else None
+    if not html:
+        logger.debug("Flaresolverr solved %s but returned no HTML", url)
+        return None
+
+    logger.info("Flaresolverr solved %s", url)
+    return html

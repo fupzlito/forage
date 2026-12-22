@@ -286,6 +286,23 @@ browser:
                            # after N idle seconds; the next render relaunches it (~1-2s).
                            # The session is also created lazily, so idle Forage holds no
                            # browser at all. 0 = never close
+  # Remote challenge solver (Flaresolverr). When set, an anti-bot challenge page
+  # is offered to a Flaresolverr instance before falling back to the local
+  # browser/scrapling solver: one HTTP call, no local browser. Empty = disabled.
+  flaresolverr_url: ""     # e.g. "http://flaresolverr:8191" (compose service name)
+  flaresolverr_timeout: 25 # seconds to wait for the solver before giving up
+
+# --- Reddit (browserless provider) ----------------------------
+# Reddit blocks logged-out access from datacenter IPs, so reddit.com URLs are
+# served from public data sources instead of the generic static/browser flow.
+# Tiers, in order: Arctic Shift archive API, official .json endpoint, optional
+# mirror. When every enabled tier declines, the URL falls through to the normal
+# extract flow (browser included). See app/reddit.py and docs/configuration/reddit.md.
+reddit:
+  enabled: true            # false -> skip the provider entirely (reddit URLs use the generic flow)
+  arctic_shift: true       # Arctic Shift archive API (threads + listings); browserless, reliable
+  json_api: true           # official reddit .json endpoint; live but usually blocked from DC IPs
+  mirror: null             # optional redlib/libredb mirror base URL, e.g. "https://redlib.example.org"
 
 # --- Auth (optional) ------------------------------------------
 # API keys come from env: FORAGE_API_KEYS (comma separated)

@@ -281,6 +281,7 @@ class ExtractRequest(BaseModel):
 #: value invented at runtime would add a series nobody asked for.
 _EXTRACT_METHODS = frozenset(
     {"static", "browser", "browser+solver", "browser+readability", "markdown",
+     "flaresolverr", "reddit+arctic", "reddit+json", "reddit+mirror",
      "pdf", "docx", "xlsx", "pptx", "rtf", "document"}
 )
 

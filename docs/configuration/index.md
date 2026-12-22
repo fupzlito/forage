@@ -53,6 +53,7 @@ deliberately:
 | [search](search.md) | `search.provider`, `search.searxng_url`, `search.default_lang`, `search.engines`, `search.timeout`, `search.serp_timeout`, `search.resolve_*` |
 | [extract](extract.md) | `extract.*` including `domain_overrides` |
 | [browser](browser.md) | `browser.*` and `browser.search.*` |
+| [reddit](reddit.md) | `reddit.enabled`, `reddit.arctic_shift`, `reddit.json_api`, `reddit.mirror` |
 | [auth-metrics](auth-metrics.md) | `auth.enabled`, `metrics.*`, and the full environment variable table |
 
 ## Keys and sections this version does not know

@@ -107,6 +107,18 @@ DEFAULTS: Dict[str, Any] = {
         "session_max_age": 21600,
         "close_pages_when_idle": True,
         "session_idle_timeout": 120,
+        # Remote challenge solver (Flaresolverr). Empty = disabled; the local
+        # browser stays the solver of record. See app/solver.py.
+        "flaresolverr_url": "",
+        "flaresolverr_timeout": 25,
+    },
+    "reddit": {
+        # Browserless Reddit provider (app/reddit.py): archive APIs first,
+        # the official .json endpoint and an optional mirror as fallbacks.
+        "enabled": True,
+        "arctic_shift": True,   # Arctic Shift archive API (threads + listings)
+        "json_api": True,       # official reddit .json endpoint (often blocked from datacenter IPs)
+        "mirror": None,         # optional redlib/libredb mirror base URL (e.g. https://redlib.example.org)
     },
     "auth": {"enabled": False},
 }
@@ -145,7 +157,7 @@ RETIRED_SERVER_KEYS = ("reap_orphans", "reap_interval")
 
 # Top-level sections a config file may set. Anything else is reported and
 # ignored (see _filter_known).
-CONFIG_SECTIONS = ("server", "cache", "search", "extract", "browser", "auth", "metrics")
+CONFIG_SECTIONS = ("server", "cache", "search", "extract", "browser", "reddit", "auth", "metrics")
 
 
 def _field_names(cls: type) -> frozenset:
@@ -322,6 +334,18 @@ class BrowserConfig:
     session_max_age: int = 21600  # recycle the shared scrapling session after N seconds (6h)
     close_pages_when_idle: bool = True  # close the session's warm tabs when no render is in flight
     session_idle_timeout: int = 120  # close the whole browser session after N idle seconds (0 = never)
+    flaresolverr_url: str = ""  # remote Flaresolverr endpoint; empty = disabled (see app/solver.py)
+    flaresolverr_timeout: int = 25  # seconds to wait for the solver before giving up
+
+
+@dataclass(frozen=True)
+class RedditConfig:
+    """Browserless Reddit provider tiers (app/reddit.py)."""
+
+    enabled: bool = True
+    arctic_shift: bool = True  # Arctic Shift archive API (threads + listings)
+    json_api: bool = True  # official reddit .json endpoint (often blocked from datacenter IPs)
+    mirror: Optional[str] = None  # optional redlib/libredb mirror base URL
 
 
 @dataclass(frozen=True)
@@ -336,6 +360,7 @@ class ForageConfig:
     search: SearchConfig
     extract: ExtractConfig
     browser: BrowserConfig
+    reddit: RedditConfig
     auth: AuthConfig
     source_path: str
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
@@ -351,6 +376,7 @@ class ForageConfig:
         search = _filter_known("search", SearchConfig, data.get("search", {}))
         extract = data.get("extract", {})
         browser = data.get("browser", {})
+        reddit = data.get("reddit", {})
         auth = data.get("auth", {})
         metrics = data.get("metrics", {})
         server_params = {}
@@ -428,6 +454,7 @@ class ForageConfig:
                 )
             ),
             auth=AuthConfig(**_filter_known("auth", AuthConfig, auth)),
+            reddit=RedditConfig(**_filter_known("reddit", RedditConfig, reddit)),
             source_path=source_path,
             metrics=MetricsConfig(**_filter_known("metrics", MetricsConfig, metrics)),
         )
@@ -532,6 +559,19 @@ class ForageConfig:
                         f"browser.search_engine_overrides[{se}]: browser engine inválido {b} "
                         f"(use {', '.join(valid_browsers)})"
                     )
+        fsr = self.browser.flaresolverr_url.strip() if self.browser.flaresolverr_url else ""
+        if fsr and not fsr.startswith(("http://", "https://")):
+            raise ValueError(
+                f"browser.flaresolverr_url deve ser http:// ou https:// (ou vazio): {self.browser.flaresolverr_url!r}"
+            )
+        if self.browser.flaresolverr_timeout < 0:
+            raise ValueError(f"browser.flaresolverr_timeout deve ser >= 0: {self.browser.flaresolverr_timeout}")
+        if self.reddit.mirror is not None:
+            mirror = str(self.reddit.mirror).strip()
+            if not mirror or not mirror.startswith(("http://", "https://")):
+                raise ValueError(
+                    f"reddit.mirror deve ser null ou uma URL http(s): {self.reddit.mirror!r}"
+                )
         for override in self.extract.domain_overrides:
             if not override.pattern:
                 raise ValueError("extract.domain_overrides: padrão de domínio não pode ser vazio")
