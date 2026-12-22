@@ -613,6 +613,21 @@ def _load_yaml(path: str) -> Dict[str, Any]:
     return data
 
 
+def _apply_env_overrides(merged: Dict[str, Any]) -> None:
+    """Environment variables take precedence over the YAML file.
+
+    ``FORAGE_FLARESOLVERR_URL`` points the optional remote challenge solver at a
+    Flaresolverr instance. Setting it in the stack env overrides whatever
+    ``browser.flaresolverr_url`` says in the file, so the endpoint can be moved
+    without editing a config that is often a read-only bind mount. The variable
+    wins whenever it is present, even when set to an empty string (which
+    disables the solver).
+    """
+    env_fsr = os.environ.get("FORAGE_FLARESOLVERR_URL")
+    if env_fsr is not None:
+        merged.setdefault("browser", {})["flaresolverr_url"] = env_fsr.strip()
+
+
 def load_config(path: Optional[str] = None) -> ForageConfig:
     """Load configuration from defaults + optional YAML file.
 
@@ -622,6 +637,7 @@ def load_config(path: Optional[str] = None) -> ForageConfig:
     config_path = path or os.environ.get("FORAGE_CONFIG") or DEFAULT_CONFIG_PATH
     file_data = _load_yaml(config_path)
     merged = deep_merge(DEFAULTS, file_data)
+    _apply_env_overrides(merged)
     config = ForageConfig.from_dict(merged, source_path=config_path)
     config.validate()
     return config

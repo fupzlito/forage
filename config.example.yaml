@@ -289,6 +289,8 @@ browser:
   # Remote challenge solver (Flaresolverr). When set, an anti-bot challenge page
   # is offered to a Flaresolverr instance before falling back to the local
   # browser/scrapling solver: one HTTP call, no local browser. Empty = disabled.
+  # The FORAGE_FLARESOLVERR_URL env var overrides this value, so the endpoint can
+  # be set in the stack env without editing this (often read-only) file.
   flaresolverr_url: ""     # e.g. "http://flaresolverr:8191" (compose service name)
   flaresolverr_timeout: 25 # seconds to wait for the solver before giving up
 

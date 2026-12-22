@@ -8,10 +8,12 @@ so a mismatched examples/config pair never stops the service.
 
 import io
 import logging
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -113,6 +115,34 @@ class EffectiveConfigDumpTest(unittest.TestCase):
         self.assertEqual(dumped["server"]["port"], 4000)
         self.assertEqual(dumped["browser"]["engine"], "scrapling")
         self.assertIn("metrics", dumped)
+
+
+class FlaresolverrEnvOverrideTest(unittest.TestCase):
+    """FORAGE_FLARESOLVERR_URL wins over browser.flaresolverr_url in the file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "config.yaml"
+        self.path.write_text(
+            "browser:\n  flaresolverr_url: http://from-yaml:8191\n", encoding="utf-8"
+        )
+
+    def test_env_var_overrides_the_yaml_value(self):
+        with mock.patch.dict(os.environ, {"FORAGE_FLARESOLVERR_URL": "http://from-env:8191"}):
+            config = load_config(str(self.path))
+        self.assertEqual(config.browser.flaresolverr_url, "http://from-env:8191")
+
+    def test_env_var_set_to_empty_disables_the_solver(self):
+        with mock.patch.dict(os.environ, {"FORAGE_FLARESOLVERR_URL": ""}):
+            config = load_config(str(self.path))
+        self.assertEqual(config.browser.flaresolverr_url, "")
+
+    def test_no_env_var_keeps_the_yaml_value(self):
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("FORAGE_FLARESOLVERR_URL", None)
+            config = load_config(str(self.path))
+        self.assertEqual(config.browser.flaresolverr_url, "http://from-yaml:8191")
 
 
 if __name__ == "__main__":
