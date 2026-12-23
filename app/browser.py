@@ -201,6 +201,14 @@ class BrowserPool:
             # configurable: the built-in solver costs ~5s per page (it waits
             # for networkidle before detecting), while our page_action polls
             # the title and resolves non-interactive challenges for free.
+            #
+            # retries=1: scrapling's default (3) re-goes every failed page
+            # with a FULL goto timeout each (30s x 3 = 90s per render on a
+            # starved host). The heal loop below already restarts the whole
+            # session once on browser death, so internal retries only pile
+            # up. disable_resources blocks fonts/images/media: news pages
+            # are text, and the dropped payloads cut both load time and the
+            # memory that crashes the pool on 8GB nodes.
             self._scrapling_session = AsyncStealthySession(
                 headless=self.headless,
                 network_idle=False,
@@ -208,6 +216,8 @@ class BrowserPool:
                 max_pages=max(1, self.max_instances),
                 solve_cloudflare=self.solve_cloudflare,
                 useragent=self.user_agent,
+                retries=1,
+                disable_resources=True,
             )
             await self._scrapling_session.start()
             self._semaphore = asyncio.Semaphore(self.max_instances)
