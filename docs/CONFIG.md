@@ -137,7 +137,7 @@ extract:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `engine` | `scrapling` | Browser backend engine: `scrapling` (default; StealthyFetcher fingerprint impersonation and Cloudflare bypass), `playwright`, `patchright`, or `obscura` (external Rust/V8 headless browser via CDP). |
+| `engine` | `scrapling` | Browser backend engine: `scrapling` (default; StealthyFetcher fingerprint impersonation and Cloudflare bypass), `playwright`, `patchright`, or `obscura` (external Rust/V8 headless browser via CDP). The shipped image bundles the patchright Chromium build only (the scrapling backend); `engine: playwright` needs a one-off `playwright install chromium` in the container, `obscura` needs no local browser. |
 | `cdp_url` | `""` | CDP endpoint URL when `engine: obscura` (e.g. `http://127.0.0.1:9223` or `ws://127.0.0.1:9223`). Ignored for other engines. |
 | `min_idle` | `1` | Warm browser instances kept idle in pool. On `scrapling`, pool size is fixed at 1. |
 | `max_instances` | `5` | Upper limit of concurrent browser instances. |

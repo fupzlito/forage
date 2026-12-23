@@ -98,9 +98,9 @@ OpenWebUI / Hermes / LLM Agents
 Forage defaults to **`scrapling`** (StealthyFetcher with fingerprint impersonation and Cloudflare Turnstile bypass), which is the fastest, stealthiest, and most memory-efficient engine.
 
 Other engines are supported:
-- **`playwright`**: Vanilla Chromium pool.
-- **`patchright`**: Anti-detection Playwright fork. To use, install `patchright` in the container and set `browser.engine: patchright`.
-- **`obscura`**: External Rust/V8 headless browser via CDP. Set `browser.engine: obscura` and specify `browser.cdp_url: "ws://127.0.0.1:9223"`.
+- **`playwright`**: Vanilla Chromium pool. The shipped image bundles only the patchright Chromium build (the scrapling engine's backend), so this engine needs a one-off `playwright install chromium` inside the container.
+- **`patchright`**: Anti-detection Playwright fork. Works out of the box in the shipped image (its Chromium build is bundled).
+- **`obscura`**: External Rust/V8 headless browser via CDP. Set `browser.engine: obscura` and specify `browser.cdp_url: "ws://127.0.0.1:9223"`. No local browser needed.
 
 **The browser is opt-in, not the default.** Static extraction (plain HTTP + trafilatura/readability) handles most pages; the browser fires only when a page fails the static path — `force_render: true`, 401/403/429 responses, SPA/challenge detection, or a `domain_overrides` rule says so. When it does run, it ships stealth flags (realistic fingerprint impersonation, masked automation signals), your configured per-domain session cookies, and a Cloudflare Turnstile solver as a last-resort retry — so a browser fetch is as quiet as the static path where it matters.
 
