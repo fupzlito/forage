@@ -187,38 +187,44 @@ class BrowserPool:
         self._cleanup_task: Optional[asyncio.Task] = None
         self._started = False
 
+    def _make_scrapling_session(self, solve_cloudflare: bool) -> Any:
+        """Build a configured AsyncStealthySession (single source of truth).
+
+        Used by start() and both browser-death heal paths so they cannot
+        drift apart. Prod 23/12/2026: the heal path rebuilt the session
+        WITHOUT retries=1 / disable_resources, silently reverting to the slow
+        3-retry, image-loading defaults exactly when the pool was already
+        struggling.
+
+        network_idle is handled inside page_action (capped), so the session
+        itself does not wait for it. retries=1: scrapling's default (3) re-
+        goes every failed page with a FULL goto timeout each (30s x 3 = 90s
+        per render on a starved host); the heal loop restarts the session
+        once on browser death, so internal retries only pile up.
+        disable_resources blocks fonts/images/media: news pages are text, and
+        the dropped payloads cut both load time and the memory that crashes
+        the pool on 8GB nodes.
+        """
+        from scrapling.fetchers import AsyncStealthySession
+
+        return AsyncStealthySession(
+            headless=self.headless,
+            network_idle=False,
+            timeout=self.launch_timeout * 1000,
+            max_pages=max(1, self.max_instances),
+            solve_cloudflare=solve_cloudflare,
+            useragent=self.user_agent,
+            retries=1,
+            disable_resources=True,
+        )
+
     async def start(self) -> None:
         """Launch the engine and warm the pool."""
         if self.max_instances < 1:
             logger.warning("Browser disabled (max_instances=0)")
             return
         if self.engine == "scrapling":
-            from scrapling.fetchers import AsyncStealthySession
-
-            # network_idle is handled inside page_action (capped), so the
-            # session itself does not wait for it (streaming pages would
-            # otherwise hit the full fetch timeout). solve_cloudflare is
-            # configurable: the built-in solver costs ~5s per page (it waits
-            # for networkidle before detecting), while our page_action polls
-            # the title and resolves non-interactive challenges for free.
-            #
-            # retries=1: scrapling's default (3) re-goes every failed page
-            # with a FULL goto timeout each (30s x 3 = 90s per render on a
-            # starved host). The heal loop below already restarts the whole
-            # session once on browser death, so internal retries only pile
-            # up. disable_resources blocks fonts/images/media: news pages
-            # are text, and the dropped payloads cut both load time and the
-            # memory that crashes the pool on 8GB nodes.
-            self._scrapling_session = AsyncStealthySession(
-                headless=self.headless,
-                network_idle=False,
-                timeout=self.launch_timeout * 1000,
-                max_pages=max(1, self.max_instances),
-                solve_cloudflare=self.solve_cloudflare,
-                useragent=self.user_agent,
-                retries=1,
-                disable_resources=True,
-            )
+            self._scrapling_session = self._make_scrapling_session(self.solve_cloudflare)
             await self._scrapling_session.start()
             self._semaphore = asyncio.Semaphore(self.max_instances)
             self._started = True
@@ -581,16 +587,7 @@ class BrowserPool:
                 except Exception:  # noqa: BLE001
                     pass
                 self._scrapling_session = None
-            from scrapling.fetchers import AsyncStealthySession
-
-            self._scrapling_session = AsyncStealthySession(
-                headless=self.headless,
-                network_idle=False,
-                timeout=self.launch_timeout * 1000,
-                max_pages=max(1, self.max_instances),
-                solve_cloudflare=self.solve_cloudflare,
-                useragent=self.user_agent,
-            )
+            self._scrapling_session = self._make_scrapling_session(self.solve_cloudflare)
             await self._scrapling_session.start()
             logger.warning("Scrapling session recreated after browser death")
 
@@ -604,16 +601,7 @@ class BrowserPool:
                 except Exception:  # noqa: BLE001
                     pass
                 self._solver_session = None
-            from scrapling.fetchers import AsyncStealthySession
-
-            self._solver_session = AsyncStealthySession(
-                headless=self.headless,
-                network_idle=False,
-                timeout=self.launch_timeout * 1000,
-                max_pages=max(1, self.max_instances),
-                solve_cloudflare=True,
-                useragent=self.user_agent,
-            )
+            self._solver_session = self._make_scrapling_session(True)
             await self._solver_session.start()
             logger.warning("Scrapling solver session recreated after browser death")
 
