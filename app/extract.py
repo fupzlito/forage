@@ -34,6 +34,7 @@ from markdownify import markdownify as _markdownify
 from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
+from .solver import try_flaresolverr
 from .reddit import (
     arctic_shift_to_reddit_json,
     clean_reddit_markdown,
@@ -67,6 +68,19 @@ def clamp_output(res: Dict[str, Any], max_chars: Optional[int]) -> Dict[str, Any
 # Static-only: the hybrid flow already falls back to the browser on 403/429,
 # so retrying here targets brief 429/5xx spikes, not persistent blocks.
 RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+async def _attempt_flaresolverr(
+    config: ForageConfig,
+    url: str,
+    timeout: Optional[int],
+    attempted: bool,
+) -> Optional[str]:
+    """Call the remote solver once, when configured. Returns None when
+    Flaresolverr is disabled or this URL already had its one attempt."""
+    if attempted or not (config.browser.flaresolverr_url or "").strip():
+        return None
+    return await try_flaresolverr(config, url, timeout)
 RETRY_DELAY = 0.5
 RETRY_ATTEMPTS = 2  # total attempts: 1 initial + 1 retry
 async def _is_ssrf_safe(url: str) -> bool:
@@ -1036,6 +1050,7 @@ async def extract_url(
     native_markdown = False
     readability_title: Optional[str] = None
     readability_rendered = False
+    solver_attempted = False  # Flaresolverr is tried at most once per URL
 
     if not want_browser:
         html, status, _, content_type = await fetch_static(
@@ -1047,7 +1062,28 @@ async def extract_url(
         if status == 0:
             # network error or robots-blocked; browser rarely helps, fail clean
             return {"url": original_url, "error": "Failed to fetch URL (network error or robots.txt)"}
-        if status in (401, 403, 429):
+        if status in (403, 429):
+            # Many 403/429 answers are anti-bot interstitials that a real
+            # browser passes. The remote solver is one cheap HTTP call and
+            # usually clears passive challenges in seconds, while the local
+            # browser would burn its whole render budget (goto timeout +
+            # retries + hard cap) before the solver gets a say (prod
+            # 23/12/2026: 50s+ burned before the solver cleared the page).
+            # Solver first, browser as fallback.
+            solved = await _attempt_flaresolverr(
+                config, url, effective_timeout, solver_attempted
+            )
+            solver_attempted = True
+            if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+                html = solved
+                method = "flaresolverr"
+                logger.info(
+                    "%s -> HTTP %d cleared by Flaresolverr (static path)", url, status
+                )
+            else:
+                logger.info("%s -> HTTP %d, falling back to browser", url, status)
+                want_browser = True
+        elif status == 401:
             logger.info("%s -> HTTP %d, falling back to browser", url, status)
             want_browser = True
         elif status >= 500:
@@ -1055,9 +1091,19 @@ async def extract_url(
             return {"url": original_url, "error": f"Server error (HTTP {status})"}
         elif html is not None and looks_like_challenge(html, _extract_title(html)):
             # Some anti-bot setups (e.g. Cloudflare managed challenge) answer
-            # 200 with a challenge page. Give the browser a shot before failing.
-            logger.info("%s -> static anti-bot challenge page, falling back to browser", url)
-            want_browser = True
+            # 200 with a challenge page. Try the remote solver first (cheap,
+            # no local browser), then the browser as fallback.
+            solved = await _attempt_flaresolverr(
+                config, url, effective_timeout, solver_attempted
+            )
+            solver_attempted = True
+            if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+                html = solved
+                method = "flaresolverr"
+                logger.info("%s -> challenge cleared by Flaresolverr (static path)", url)
+            else:
+                logger.info("%s -> static anti-bot challenge page, falling back to browser", url)
+                want_browser = True
         elif content_type == "text/markdown":
             # The server implements markdown negotiation and served native
             # markdown. Use it directly, skipping trafilatura conversion.
@@ -1128,8 +1174,13 @@ async def extract_url(
     if html is None:
         return {"url": original_url, "error": "No content extracted"}
 
-    # Hybrid analysis on the static HTML (only relevant when not forced to browser)
-    if not want_browser:
+    # Hybrid analysis on the static HTML (only relevant when not forced to
+    # browser). A page the remote solver already cleared is final: its text
+    # density is what the page served, and re-rendering locally means facing
+    # the same anti-bot wall the solver just passed (prod 23/12/2026: a
+    # 716-char solver result tripped the density check and burned 63s in a
+    # browser render that crashed and changed nothing).
+    if not want_browser and method != "flaresolverr":
         text = _extract_text(html, effective_main, config.extract.max_content_chars)
         needs_render, render_reason = needs_browser_render(
             html, text, config.extract.min_content_chars
@@ -1197,7 +1248,36 @@ async def extract_url(
             }
 
     if looks_like_challenge(html, title):
-        if config.browser.fallback_solver:
+        # Remote solver first when configured: one HTTP call, no local
+        # browser session. The local scrapling solver below stays the
+        # last resort for interactive challenges.
+        solved = await _attempt_flaresolverr(
+            config, url, effective_timeout, solver_attempted
+        )
+        solver_attempted = True
+        if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+            mirror_host = _reddit_mirror(config)
+            html = (
+                strip_reddit_ads_from_html(solved)
+                if ("reddit.com" in original_url.lower() or (mirror_host is not None and mirror_host in original_url.lower()))
+                else solved
+            )
+            title = _extract_title(html)
+            method = "flaresolverr"
+            # Solver returns raw full-page DOM; reset the stale readability
+            # flag so _to_output uses the trafilatura path.
+            readability_rendered = False
+            content, raw_content = _to_output(
+                html,
+                output_format,
+                readability_rendered,
+                effective_main,
+                config.extract.max_content_chars,
+                config.extract.raw_content_markdown,
+            )
+            if not content:
+                return {"url": original_url, "error": "No content extracted"}
+        if config.browser.fallback_solver and looks_like_challenge(html, title):
             # Last-resort retry: the scrapling built-in solver handles
             # challenges (including interactive ones) that the page_action
             # poll cannot. Only pays the ~5s/page solver cost on failure.

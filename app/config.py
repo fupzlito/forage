@@ -89,6 +89,11 @@ DEFAULTS: Dict[str, Any] = {
         "challenge_timeout": 15,
         "solve_cloudflare": False,
         "fallback_solver": True,
+        # Remote challenge solver (Flaresolverr). Empty = disabled; the local
+        # browser stays the solver of record. See app/solver.py. The
+        # FORAGE_FLARESOLVERR_URL env var overrides this value.
+        "flaresolverr_url": "",
+        "flaresolverr_timeout": 25,
         "locale": ["en-US", "en"],
     },
     "auth": {"enabled": False},
@@ -236,6 +241,8 @@ class BrowserConfig:
     challenge_timeout: int = 15  # max seconds to wait for an anti-bot challenge to auto-resolve (scrapling engine)
     solve_cloudflare: bool = False  # scrapling: use its built-in Cloudflare solver (adds ~5s/page) or the page_action poll (default)
     fallback_solver: bool = True  # on anti-bot failure, retry with scrapling + built-in solver as last resort
+    flaresolverr_url: str = ""  # remote Flaresolverr endpoint; empty = disabled (see app/solver.py)
+    flaresolverr_timeout: int = 25  # seconds to wait for the solver before giving up
     locale: tuple = ("en-US", "en")  # navigator.languages values for stealth init script
 
 
@@ -337,6 +344,13 @@ class ForageConfig:
             raise ValueError("browser.challenge_timeout must be >= 0")
         if self.browser.solve_cloudflare and self.browser.engine != "scrapling":
             raise ValueError("browser.solve_cloudflare only applies to engine=scrapling")
+        fsr = self.browser.flaresolverr_url.strip() if self.browser.flaresolverr_url else ""
+        if fsr and not fsr.startswith(("http://", "https://")):
+            raise ValueError(
+                f"browser.flaresolverr_url must be http:// or https:// (or empty): {self.browser.flaresolverr_url!r}"
+            )
+        if self.browser.flaresolverr_timeout < 0:
+            raise ValueError(f"browser.flaresolverr_timeout must be >= 0: {self.browser.flaresolverr_timeout}")
         if self.browser.engine not in ("playwright", "patchright", "scrapling", "obscura"):
             raise ValueError(
                 f"browser.engine invalid: {self.browser.engine!r} "
@@ -457,6 +471,14 @@ def _apply_env_overrides(merged: Dict[str, Any]) -> Dict[str, Any]:
         merged.setdefault("search", {})["default_lang"] = os.environ["FORAGE_SEARCH_DEFAULT_LANG"]
 
     # Browser
+    # NOTE: copy the section before writing. merged may share nested dicts
+    # with the DEFAULTS table when the YAML file omits the section, and an
+    # in-place write would leak the override into later load_config calls.
+    env_fsr = os.environ.get("FORAGE_FLARESOLVERR_URL")
+    if env_fsr is not None:
+        browser_cfg = dict(merged.get("browser") or {})
+        browser_cfg["flaresolverr_url"] = env_fsr.strip()
+        merged["browser"] = browser_cfg
     if "FORAGE_BROWSER_ENGINE" in os.environ:
         merged.setdefault("browser", {})["engine"] = os.environ["FORAGE_BROWSER_ENGINE"].lower()
     if "FORAGE_BROWSER_CDP_URL" in os.environ:

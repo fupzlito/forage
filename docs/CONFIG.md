@@ -150,6 +150,8 @@ extract:
 | `challenge_timeout` | `15` | Max seconds to wait for an anti-bot challenge (Cloudflare, DDoS-GUARD) to resolve before extracting. Active only under `engine: scrapling`. Override per-domain via `challenge_timeout`. |
 | `solve_cloudflare` | `false` | Scrapling engine only: use Scrapling's built-in Cloudflare solver on EVERY page. Adds ~5s per page of networkidle wait time. Keep `false` (default) to let the lightweight title-polling loop in `page_action` handle challenges with zero overhead on clean pages; set `true` only if targeting sites with interactive turnstile checkboxes. |
 | `fallback_solver` | `true` | Scrapling engine only: when `looks_like_challenge()` detects a challenge after normal extraction, automatically retry that single URL with Scrapling's built-in challenge solver. Gives automatic bypass without paying the ~5s solver overhead on clean pages. |
+| `flaresolverr_url` | `""` | Remote [Flaresolverr](https://github.com/FlareSolverr/FlareSolverr) endpoint, e.g. `http://flaresolverr:8191`. When set, the solver is offered, before the local browser and Scrapling solver: a challenge page and a static `403`/`429` answer (one HTTP call each, no local browser, at most once per URL). A solver-cleared page is final: the density/browser fallback does not re-render it. Empty disables it. Passive challenges only: interactive CAPTCHAs are not solved. Env: `FORAGE_FLARESOLVERR_URL` wins over this value. |
+| `flaresolverr_timeout` | `25` | Seconds to wait for the remote solver before giving up (browser fallback then applies). |
 | `locale` | `["en-US", "en"]` | `navigator.languages` values for the stealth init script. Env: `FORAGE_BROWSER_LOCALE`. |
 
 ## `auth`

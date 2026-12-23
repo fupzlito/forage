@@ -170,6 +170,14 @@ browser:
   challenge_timeout: 15    # max seconds to wait for Cloudflare/Turnstile auto-resolution
   solve_cloudflare: false  # scrapling: use built-in solver (adds ~5s/page) vs fast poll (default)
   fallback_solver: true    # on anti-bot failure, retry once with solver as last resort
+  # Remote challenge solver (Flaresolverr). When set, the solver is offered
+  # before the local browser: an anti-bot challenge page and a static
+  # 403/429 answer (one HTTP call each, no local browser, at most once per
+  # URL). A solver-cleared page skips the browser/density fallback. Env:
+  # FORAGE_FLARESOLVERR_URL wins over this value. Empty = disabled.
+  # Passive challenges only: interactive CAPTCHAs are not solved.
+  flaresolverr_url: ""     # e.g. http://flaresolverr:8191
+  flaresolverr_timeout: 25 # seconds to wait for the solver before giving up
 
 # --- Auth (optional) ------------------------------------------
 # When enabled, API keys are passed via FORAGE_API_KEYS environment variable
