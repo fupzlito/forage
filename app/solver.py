@@ -21,6 +21,7 @@ caller can fall back to the local browser path.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 import httpx
@@ -28,6 +29,39 @@ import httpx
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 25
+
+# Circuit breaker: when Flaresolverr keeps failing (e.g. its Chrome died),
+# stop offering solves for a cooldown so every extract does not burn a full
+# solver timeout per URL (prod 23/12/2026: tab-crashed Chrome, 20s wasted
+# per 403 URL on every call).
+_BREAKER_THRESHOLD = 3
+_BREAKER_COOLDOWN = 120.0
+_consecutive_failures = 0
+_breaker_open_until = 0.0
+
+
+def reset_breaker() -> None:
+    """Clear breaker state (test helper)."""
+    global _consecutive_failures, _breaker_open_until
+    _consecutive_failures = 0
+    _breaker_open_until = 0.0
+
+
+def _record_failure() -> None:
+    global _consecutive_failures, _breaker_open_until
+    _consecutive_failures += 1
+    if _consecutive_failures >= _BREAKER_THRESHOLD:
+        _breaker_open_until = time.monotonic() + _BREAKER_COOLDOWN
+        logger.warning(
+            "Flaresolverr failed %d times in a row; pausing solver offers for %.0fs",
+            _consecutive_failures,
+            _BREAKER_COOLDOWN,
+        )
+
+
+def _record_success() -> None:
+    global _consecutive_failures
+    _consecutive_failures = 0
 
 
 def _endpoint(base: str) -> str:
@@ -48,6 +82,10 @@ async def try_flaresolverr(
     solver must not break extraction."""
     base = getattr(config.browser, "flaresolverr_url", "") or ""
     if not base:
+        return None
+
+    if time.monotonic() < _breaker_open_until:
+        logger.debug("Flaresolverr breaker open; skipping offer for %s", url)
         return None
 
     solver_timeout = int(
@@ -73,18 +111,21 @@ async def try_flaresolverr(
         # Warning, not debug: an unreachable or hung solver is exactly the
         # failure mode that needs to show up in normal info-level logs.
         logger.warning("Flaresolverr request failed for %s: %s", url, exc)
+        _record_failure()
         return None
 
     if resp.status_code != 200:
         logger.warning(
             "Flaresolverr answered HTTP %d for %s", resp.status_code, url
         )
+        _record_failure()
         return None
 
     try:
         data = resp.json()
     except ValueError:
         logger.warning("Flaresolverr returned a non-JSON body for %s", url)
+        _record_failure()
         return None
 
     if not isinstance(data, dict) or data.get("status") != "ok":
@@ -93,13 +134,16 @@ async def try_flaresolverr(
             url, data.get("status") if isinstance(data, dict) else None,
             data.get("message") if isinstance(data, dict) else None,
         )
+        _record_failure()
         return None
 
     solution = data.get("solution") or {}
     html = solution.get("response") if isinstance(solution, dict) else None
     if not html:
         logger.debug("Flaresolverr solved %s but returned no HTML", url)
+        _record_failure()
         return None
 
+    _record_success()
     logger.info("Flaresolverr solved %s", url)
     return html

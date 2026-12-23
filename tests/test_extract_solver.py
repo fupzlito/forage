@@ -138,6 +138,17 @@ class ExtractSolverHookTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["method"], "flaresolverr")
         fsr.assert_awaited_once()
 
+    async def test_schemeless_url_gets_https_prefix(self):
+        # Models often send schemeless URLs ("example.test/page"); they must
+        # be treated as https:// URLs, not rejected by the SSRF guard's
+        # empty-hostname path.
+        with patch("app.extract.fetch_static", new=AsyncMock(return_value=(CLEAN_HTML, 200, "https://example.test/", "text/html"))) as fs:
+            pool = _pool()
+            result = await extract_url(self.config, pool, "example.test/page")
+        self.assertNotIn("Blocked", result.get("error") or "")
+        self.assertEqual(result.get("method"), "static")
+        self.assertTrue(fs.await_args[0][1].startswith("https://"))
+
     async def test_flaresolverr_tried_at_most_once(self):
         # Static challenge -> solver called once; if the browser path also
         # ends challenged, the solver is not called a second time.

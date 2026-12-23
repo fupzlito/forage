@@ -56,6 +56,11 @@ class TestEndpointNormalization(unittest.TestCase):
 
 
 class TestTryFlaresolverr(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # The circuit-breaker state is module-global; keep tests independent.
+        from app import solver
+        solver.reset_breaker()
+
     async def test_disabled_returns_none_without_http(self):
         result = await try_flaresolverr(_config(url=""), "https://example.com")
         self.assertIsNone(result)
@@ -92,6 +97,18 @@ class TestTryFlaresolverr(unittest.IsolatedAsyncioTestCase):
         with patch("app.solver.httpx.AsyncClient", return_value=client):
             result = await try_flaresolverr(_config(url="http://flr:8191"), "https://example.com")
         self.assertIsNone(result)
+
+    async def test_breaker_skips_offers_after_repeated_failures(self):
+        # A crashed Flaresolverr must stop collecting one solver timeout per
+        # URL: after the threshold, offers are skipped until the cooldown.
+        import httpx
+        client = _FakeClient(exc=httpx.ConnectError("refused"))
+        with patch("app.solver.httpx.AsyncClient", return_value=client):
+            for _ in range(3):
+                await try_flaresolverr(_config(url="http://flr:8191"), "https://example.com")
+            result = await try_flaresolverr(_config(url="http://flr:8191"), "https://example.com")
+        self.assertIsNone(result)
+        self.assertEqual(len(client.posted), 3)
 
     async def test_max_timeout_scales_with_request_timeout(self):
         client = _FakeClient(_FakeResponse(200, {"status": "ok", "solution": {"response": "<html/>"}}))

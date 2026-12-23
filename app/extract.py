@@ -958,6 +958,11 @@ async def extract_url(
     method = "static"
 
     original_url = url
+    # Schemeless URLs ("reuters.com/world", which models often send) parse
+    # with an empty hostname and would trip the SSRF guard below as a false
+    # "private or reserved address"; assume https:// when no scheme is given.
+    if not urlparse(url).scheme:
+        url = "https://" + url
     url = normalize_reddit_url(url)
 
     # Resolve the domain override on the ORIGINAL URL (before any rewrite).
