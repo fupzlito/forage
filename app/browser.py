@@ -176,6 +176,14 @@ class BrowserPool:
         # raises RuntimeError on Python 3.9 when there is no running loop.
         self._solver_lock: Optional[asyncio.Lock] = None  # guards lazy solver session creation (any engine)
         self._session_lock: Optional[asyncio.Lock] = None  # guards scrapling session recreation when it dies
+        # Circuit breaker for a thrashing browser pool: on memory-starved
+        # hosts the renderer crashes page after page, and every retry burns a
+        # full goto timeout plus a session restart (prod 23/12/2026: 85s of
+        # cascade on a 4-URL news digest). After the failure limit, renders
+        # fail fast until the cooldown ends, so retry storms cost seconds
+        # instead of minutes.
+        self._render_fail_stamps: Deque[float] = deque()
+        self._browser_open_until: float = 0.0
         self._cleanup_task: Optional[asyncio.Task] = None
         self._started = False
 
@@ -313,6 +321,39 @@ class BrowserPool:
                 self._idle.append((time.monotonic(), browser))
         finally:
             self._semaphore.release()
+
+    # --- browser pool circuit breaker ------------------------------------
+    _FAIL_WINDOW = 90.0  # seconds of history kept for the failure count
+    _FAIL_LIMIT = 4      # failures inside the window open the breaker
+    _COOLDOWN = 90.0     # seconds renders fail fast once the breaker is open
+
+    def _browser_breaker_fastfail(self) -> Optional[str]:
+        now = time.monotonic()
+        while self._render_fail_stamps and now - self._render_fail_stamps[0] > self._FAIL_WINDOW:
+            self._render_fail_stamps.popleft()
+        if self._render_fail_stamps and now >= self._browser_open_until and len(self._render_fail_stamps) >= self._FAIL_LIMIT:
+            # Cooldown elapsed: half-open, let one probe render through.
+            self._render_fail_stamps.clear()
+            self._browser_open_until = 0.0
+            return None
+        if now < self._browser_open_until:
+            return (
+                "Browser pool unhealthy: repeated render failures; failing fast "
+                "until the cooldown ends (retry in a few seconds)"
+            )
+        return None
+
+    def _record_render_failure(self) -> None:
+        now = time.monotonic()
+        self._render_fail_stamps.append(now)
+        while self._render_fail_stamps and now - self._render_fail_stamps[0] > self._FAIL_WINDOW:
+            self._render_fail_stamps.popleft()
+        if len(self._render_fail_stamps) >= self._FAIL_LIMIT and now >= self._browser_open_until:
+            self._browser_open_until = now + self._COOLDOWN
+            logger.warning(
+                "Browser pool breaker open: %d render failures in %.0fs, failing fast for %.0fs",
+                len(self._render_fail_stamps), self._FAIL_WINDOW, self._COOLDOWN,
+            )
 
     async def render(
         self,
@@ -598,6 +639,9 @@ class BrowserPool:
         """
         if not self._started or self._scrapling_session is None or self._semaphore is None:
             raise RuntimeError("Scrapling session not started or disabled")
+        fastfail = self._browser_breaker_fastfail()
+        if fastfail:
+            raise RuntimeError(fastfail)
         idle_cap = self.network_idle_timeout if network_idle_timeout is None else network_idle_timeout
         chal_cap = self.challenge_timeout if challenge_timeout is None else challenge_timeout
 
@@ -660,10 +704,10 @@ class BrowserPool:
 
         await self._semaphore.acquire()
         try:
-            # Dead-browser heal: up to two restarts with a short backoff, so the
-            # pool recovers even when the first restart itself dies (launch
-            # timeout / memory pressure during a burst).
-            for attempt in range(3):
+            # Dead-browser heal: one restart with a short backoff, so the pool
+            # recovers from a single death without burning a full goto timeout
+            # per extra attempt on a starved host (the breaker caps the rest).
+            for attempt in range(2):
                 result["article"] = None
                 try:
                     resp = await asyncio.wait_for(
@@ -678,15 +722,17 @@ class BrowserPool:
                     )
                     break
                 except Exception as exc:  # noqa: BLE001
-                    if (_is_dead_browser(exc) or isinstance(exc, asyncio.TimeoutError)) and attempt < 2:
+                    if (_is_dead_browser(exc) or isinstance(exc, asyncio.TimeoutError)) and attempt < 1:
                         await self._restart_scrapling_session()
                         if attempt == 1:
                             await asyncio.sleep(0.5)
                     else:
+                        self._record_render_failure()
                         raise
             if readability and result.get("article"):
                 return result["article"]
             if resp is None or not resp.body:
+                self._record_render_failure()
                 raise RuntimeError(f"Empty response for {url}")
             return resp.body.decode("utf-8", errors="ignore")
         finally:
