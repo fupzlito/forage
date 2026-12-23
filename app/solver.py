@@ -50,8 +50,17 @@ async def try_flaresolverr(
     if not base:
         return None
 
-    solver_timeout = getattr(config.browser, "flaresolverr_timeout", _DEFAULT_TIMEOUT)
-    request_timeout = int(timeout or solver_timeout)
+    solver_timeout = int(
+        getattr(config.browser, "flaresolverr_timeout", _DEFAULT_TIMEOUT)
+        or _DEFAULT_TIMEOUT
+    )
+    # Never wait longer than the configured solver timeout, even when the
+    # caller passes a bigger request timeout (prod 22/12/2026: a 30s request
+    # timeout stretched the solver offer to ~36s of silent hang per URL).
+    request_timeout = min(int(timeout or solver_timeout), solver_timeout)
+    logger.info(
+        "Flaresolverr offer for %s (timeout %ss)", url, request_timeout
+    )
     payload = {
         "cmd": "request.get",
         "url": url,
@@ -61,7 +70,9 @@ async def try_flaresolverr(
         async with httpx.AsyncClient(timeout=request_timeout + 5) as client:
             resp = await client.post(_endpoint(base), json=payload)
     except (httpx.HTTPError, ValueError) as exc:
-        logger.debug("Flaresolverr request failed for %s: %s", url, exc)
+        # Warning, not debug: an unreachable or hung solver is exactly the
+        # failure mode that needs to show up in normal info-level logs.
+        logger.warning("Flaresolverr request failed for %s: %s", url, exc)
         return None
 
     if resp.status_code != 200:
@@ -77,7 +88,7 @@ async def try_flaresolverr(
         return None
 
     if not isinstance(data, dict) or data.get("status") != "ok":
-        logger.debug(
+        logger.warning(
             "Flaresolverr did not solve %s: status=%r message=%r",
             url, data.get("status") if isinstance(data, dict) else None,
             data.get("message") if isinstance(data, dict) else None,
