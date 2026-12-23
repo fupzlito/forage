@@ -106,6 +106,50 @@ class ExtractHookTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["method"], "flaresolverr")
         fsr.assert_awaited_once()
 
+    async def test_flaresolverr_clears_http_403_before_browser(self):
+        # 403/429: the solver gets the cheap offer first. A solved page
+        # skips the local browser entirely (prod logs: the browser burned
+        # 50s+ of goto timeouts before the solver finally cleared the page).
+        config = self._config_with_solver()
+        denied = (
+            "<html><head><title>Denied</title></head><body>Access denied</body></html>",
+            403,
+            "https://example.test/",
+            "text/html",
+        )
+        with patch("app.extract.try_reddit_extract", new=AsyncMock(return_value=None)), \
+             patch("app.extract.fetch_static", new=AsyncMock(return_value=denied)), \
+             patch("app.extract.try_flaresolverr", new=AsyncMock(return_value=CLEAN_HTML)) as fsr:
+            pool = _pool()
+            result = await extract_url(config, pool, "https://example.test/protected")
+        self.assertEqual(result["method"], "flaresolverr")
+        self.assertIn("Real Page", result["title"])
+        fsr.assert_awaited_once()
+        pool.render.assert_not_awaited()
+
+    async def test_http_403_solver_failure_falls_back_to_browser(self):
+        config = self._config_with_solver()
+        denied = ("<html>denied</html>", 403, "https://example.test/", "text/html")
+        with patch("app.extract.try_reddit_extract", new=AsyncMock(return_value=None)), \
+             patch("app.extract.fetch_static", new=AsyncMock(return_value=denied)), \
+             patch("app.extract.try_flaresolverr", new=AsyncMock(return_value=None)) as fsr:
+            pool = _pool()
+            result = await extract_url(config, pool, "https://example.test/protected")
+        fsr.assert_awaited_once()
+        pool.render.assert_awaited_once()
+        self.assertEqual(result["method"], "browser")
+
+    async def test_http_403_without_solver_goes_straight_to_browser(self):
+        denied = ("<html>denied</html>", 403, "https://example.test/", "text/html")
+        with patch("app.extract.try_reddit_extract", new=AsyncMock(return_value=None)), \
+             patch("app.extract.fetch_static", new=AsyncMock(return_value=denied)), \
+             patch("app.extract.try_flaresolverr", new=AsyncMock()) as fsr:
+            pool = _pool()
+            result = await extract_url(self.config, pool, "https://example.test/protected")
+        fsr.assert_not_awaited()
+        pool.render.assert_awaited_once()
+        self.assertEqual(result["method"], "browser")
+
     async def test_flaresolverr_tried_at_most_once(self):
         # Static challenge -> solver called once; if the browser path also
         # ends challenged, the solver is not called a second time.

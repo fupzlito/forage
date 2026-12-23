@@ -771,8 +771,25 @@ async def extract_url(
             logger.info("%s -> HTTP 401 (authentication required)", url)
             return {"url": original_url, "error": "HTTP 401: authentication required"}
         if status in (403, 429):
-            logger.info("%s -> HTTP %d, falling back to browser", url, status)
-            want_browser = True
+            # Many 403/429 answers are anti-bot interstitials a real browser
+            # passes. The remote solver is one cheap HTTP call and clears
+            # passive challenges in seconds, while the local browser would
+            # burn its whole render budget (goto timeout + retries + hard
+            # cap) before the solver gets a say. Solver first, browser as
+            # fallback, same as the challenge-page path below.
+            solved = await _attempt_flaresolverr(
+                config, url, effective_timeout, solver_attempted
+            )
+            solver_attempted = True
+            if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
+                html = solved
+                method = "flaresolverr"
+                logger.info(
+                    "%s -> HTTP %d cleared by Flaresolverr (static path)", url, status
+                )
+            else:
+                logger.info("%s -> HTTP %d, falling back to browser", url, status)
+                want_browser = True
         elif html is not None and looks_like_challenge(html, _extract_title(html)):
             # Some anti-bot setups (e.g. Cloudflare managed challenge) answer
             # 200 with a challenge page. Try the remote solver first (cheap,

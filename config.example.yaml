@@ -286,9 +286,10 @@ browser:
                            # after N idle seconds; the next render relaunches it (~1-2s).
                            # The session is also created lazily, so idle Forage holds no
                            # browser at all. 0 = never close
-  # Remote challenge solver (Flaresolverr). When set, an anti-bot challenge page
-  # is offered to a Flaresolverr instance before falling back to the local
-  # browser/scrapling solver: one HTTP call, no local browser. Empty = disabled.
+  # Remote challenge solver (Flaresolverr). When set, the solver is offered
+  # before the local browser/scrapling solver: an anti-bot challenge page, a
+  # static 403/429 answer, and a challenged SERP during search (one HTTP call
+  # each, no local browser, at most once per URL). Empty = disabled.
   # The FORAGE_FLARESOLVERR_URL env var overrides this value, so the endpoint can
   # be set in the stack env without editing this (often read-only) file.
   flaresolverr_url: ""     # e.g. "http://flaresolverr:8191" (compose service name)

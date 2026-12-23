@@ -111,10 +111,11 @@ The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
   generic flow. Every tier declines to `None` on failure (never raises), so a
   dead archive cannot break extraction. `reddit.enabled: false` opts out.
 - **Flaresolverr is an optional remote solver** (`app/solver.py`): when
-  `browser.flaresolverr_url` is set, a challenge page is offered to the
-  solver (one HTTP call, no local browser) before the local browser and
-  Scrapling solver. It is tried at most once per URL and never raises. It
-  solves passive challenges only, not interactive CAPTCHAs.
+  `browser.flaresolverr_url` is set, the solver is offered (one HTTP call,
+  no local browser) before the local browser and Scrapling solver: a
+  challenge page, a static `403`/`429` answer, and a challenged SERP in
+  `app/serp.py` (before the retry burn). At most once per URL, never
+  raises. Solves passive challenges only, not interactive CAPTCHAs.
 
 ## API contract (critical, tested against the Hermes consumer)
 
