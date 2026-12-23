@@ -841,6 +841,8 @@ async def mcp(
         run_search=run_search,
         run_extract=run_extract,
         health_payload=_health_payload,
+        search_name=config.tools.search_name,
+        extract_name=config.tools.extract_name,
     )
 
 

@@ -35,6 +35,9 @@ Series, merge behavior and scrape config: [Metrics and request log](../operation
 |---|---|---|
 | `FORAGE_CONFIG` | `/etc/forage/config.yaml` | Config file path inside the container. |
 | `FORAGE_API_KEYS` | (empty) | Comma-separated Bearer API keys, used only when `auth.enabled: true`. Secrets live here, never in `config.yaml`. |
+| `FORAGE_FLARESOLVERR_URL` | (empty) | Remote Flaresolverr endpoint; overrides `browser.flaresolverr_url` when set (see [browser](browser.md) and `app/solver.py`). |
+| `FORAGE_SEARCH_NAME` | (empty) | Renames the MCP search tool (aliases: `FORAGE_TOOL_SEARCH_NAME`, `FORAGE_SEARCH_TOOL_NAME`); overrides `tools.search_name`. Empty/unset keeps the file value or the default `forage_search`. |
+| `FORAGE_EXTRACT_NAME` | (empty) | Renames the MCP extract tool (aliases: `FORAGE_TOOL_EXTRACT_NAME`, `FORAGE_EXTRACT_TOOL_NAME`); overrides `tools.extract_name`. Default `forage_extract`. |
 | `TZ` | (from the example: `America/Recife`) | Container timezone. |
 | `FORAGE_REQLOG` | `/var/lib/forage/requests.jsonl` | Request log path. Set to `off` (or `0`, `false`, `no`, empty) to disable the log. |
 | `FORAGE_REQLOG_MAX_BYTES` | `4194304` | Size that triggers one rotation to `<path>.1` (4 MB). |

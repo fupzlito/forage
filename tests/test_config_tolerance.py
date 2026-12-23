@@ -145,6 +145,68 @@ class FlaresolverrEnvOverrideTest(unittest.TestCase):
         self.assertEqual(config.browser.flaresolverr_url, "http://from-yaml:8191")
 
 
+class ToolNameEnvOverrideTest(unittest.TestCase):
+    """FORAGE_SEARCH_NAME / FORAGE_EXTRACT_NAME (and aliases) rename the MCP tools."""
+
+    TOOL_ENV_KEYS = (
+        "FORAGE_SEARCH_NAME",
+        "FORAGE_EXTRACT_NAME",
+        "FORAGE_TOOL_SEARCH_NAME",
+        "FORAGE_TOOL_EXTRACT_NAME",
+        "FORAGE_SEARCH_TOOL_NAME",
+        "FORAGE_EXTRACT_TOOL_NAME",
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "config.yaml"
+        # Empty file: the built-in defaults apply unless something overrides.
+        self.path.write_text("", encoding="utf-8")
+
+    def test_env_vars_rename_the_tools(self):
+        env = {"FORAGE_SEARCH_NAME": "search", "FORAGE_EXTRACT_NAME": "fetch"}
+        with mock.patch.dict(os.environ, env):
+            config = load_config(str(self.path))
+        self.assertEqual(config.tools.search_name, "search")
+        self.assertEqual(config.tools.extract_name, "fetch")
+
+    def test_fork_aliases_also_rename_the_tools(self):
+        env = {"FORAGE_TOOL_SEARCH_NAME": "pesquisar", "FORAGE_EXTRACT_TOOL_NAME": "extrair"}
+        with mock.patch.dict(os.environ, env):
+            config = load_config(str(self.path))
+        self.assertEqual(config.tools.search_name, "pesquisar")
+        self.assertEqual(config.tools.extract_name, "extrair")
+
+    def test_primary_variable_wins_over_alias(self):
+        env = {"FORAGE_SEARCH_NAME": "search", "FORAGE_TOOL_SEARCH_NAME": "ignored"}
+        with mock.patch.dict(os.environ, env):
+            config = load_config(str(self.path))
+        self.assertEqual(config.tools.search_name, "search")
+
+    def test_yaml_section_applies_and_env_still_wins(self):
+        self.path.write_text(
+            "tools:\n  search_name: da-yaml\n  extract_name: da-yaml\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"FORAGE_EXTRACT_NAME": "fetch"}):
+            config = load_config(str(self.path))
+        self.assertEqual(config.tools.search_name, "da-yaml")
+        self.assertEqual(config.tools.extract_name, "fetch")
+
+    def test_defaults_when_nothing_is_set(self):
+        with mock.patch.dict(os.environ, {}):
+            for key in self.TOOL_ENV_KEYS:
+                os.environ.pop(key, None)
+            config = load_config(str(self.path))
+        self.assertEqual(config.tools.search_name, "forage_search")
+        self.assertEqual(config.tools.extract_name, "forage_extract")
+
+    def test_blank_name_is_rejected(self):
+        with mock.patch.dict(os.environ, {"FORAGE_SEARCH_NAME": "   "}):
+            with self.assertRaises(ValueError):
+                load_config(str(self.path))
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     unittest.main()

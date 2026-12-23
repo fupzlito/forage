@@ -54,7 +54,7 @@ deliberately:
 | [extract](extract.md) | `extract.*` including `domain_overrides` |
 | [browser](browser.md) | `browser.*` and `browser.search.*` |
 | [reddit](reddit.md) | `reddit.enabled`, `reddit.arctic_shift`, `reddit.json_api`, `reddit.mirror` |
-| [auth-metrics](auth-metrics.md) | `auth.enabled`, `metrics.*`, and the full environment variable table |
+| [auth-metrics](auth-metrics.md) | `auth.enabled`, `metrics.*`, `tools.search_name` / `tools.extract_name` (MCP tool names), and the full environment variable table |
 
 ## Keys and sections this version does not know
 

@@ -46,79 +46,95 @@ RunSearch = Callable[..., Awaitable[Tuple[Dict[str, Any], str]]]
 RunExtract = Callable[..., Awaitable[Tuple[List[Dict[str, Any]], str]]]
 HealthPayload = Callable[[], Dict[str, Any]]
 
-TOOLS: List[Dict[str, Any]] = [
-    {
-        "name": "forage_health",
-        "description": (
-            "Check that the Forage service is answering and report its "
-            "version, search provider, browser engine and cache state."
-        ),
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "forage_search",
-        "description": (
-            "Search the web and return ranked results as text: one numbered "
-            "block per result with title, URL and snippet. Use before "
-            "extracting a promising URL."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Search query."},
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_SEARCH_LIMIT,
-                    "default": DEFAULT_SEARCH_LIMIT,
-                    "description": "Maximum number of results to return.",
-                },
-                "lang": {
-                    "type": "string",
-                    "description": "Optional language code (for example pt-BR or en).",
-                },
-            },
-            "required": ["query"],
-            "additionalProperties": False,
+# Tool names are configurable (config ``tools`` section / FORAGE_SEARCH_NAME /
+# FORAGE_EXTRACT_NAME env vars) so clients can present single-word names; the
+# health tool keeps its fixed name. See build_tools below.
+DEFAULT_SEARCH_TOOL_NAME = "forage_search"
+DEFAULT_EXTRACT_TOOL_NAME = "forage_extract"
+HEALTH_TOOL_NAME = "forage_health"
+
+
+def build_tools(
+    search_name: str = DEFAULT_SEARCH_TOOL_NAME,
+    extract_name: str = DEFAULT_EXTRACT_TOOL_NAME,
+) -> List[Dict[str, Any]]:
+    """The tool catalog with the configured search/extract names substituted."""
+    return [
+        {
+            "name": HEALTH_TOOL_NAME,
+            "description": (
+                "Check that the Forage service is answering and report its "
+                "version, search provider, browser engine and cache state."
+            ),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
-    },
-    {
-        "name": "forage_extract",
-        "description": (
-            "Extract page content as markdown (or HTML) from one or more URLs. "
-            "Each URL returns its own section headed by the source URL; a URL "
-            "that fails reports its error inline and does not fail the others."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "urls": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "minItems": 1,
-                    "maxItems": MAX_EXTRACT_URLS,
-                    "description": f"URLs to extract (1 to {MAX_EXTRACT_URLS}).",
+        {
+            "name": search_name,
+            "description": (
+                "Search the web and return ranked results as text: one numbered "
+                "block per result with title, URL and snippet. Use before "
+                "extracting a promising URL."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query."},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_SEARCH_LIMIT,
+                        "default": DEFAULT_SEARCH_LIMIT,
+                        "description": "Maximum number of results to return.",
+                    },
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional language code (for example pt-BR or en).",
+                    },
                 },
-                "format": {
-                    "type": "string",
-                    "enum": ["markdown", "html"],
-                    "default": "markdown",
-                    "description": "Output format.",
-                },
-                "only_main_content": {
-                    "type": "boolean",
-                    "default": True,
-                    "description": (
-                        "True (default): main article content only. False: "
-                        "full page text, including comments and side blocks."
-                    ),
-                },
+                "required": ["query"],
+                "additionalProperties": False,
             },
-            "required": ["urls"],
-            "additionalProperties": False,
         },
-    },
-]
+        {
+            "name": extract_name,
+            "description": (
+                "Extract page content as markdown (or HTML) from one or more URLs. "
+                "Each URL returns its own section headed by the source URL; a URL "
+                "that fails reports its error inline and does not fail the others."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "urls": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": MAX_EXTRACT_URLS,
+                        "description": f"URLs to extract (1 to {MAX_EXTRACT_URLS}).",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "html"],
+                        "default": "markdown",
+                        "description": "Output format.",
+                    },
+                    "only_main_content": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "True (default): main article content only. False: "
+                            "full page text, including comments and side blocks."
+                        ),
+                    },
+                },
+                "required": ["urls"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
+TOOLS: List[Dict[str, Any]] = build_tools()
 
 
 def _result(request_id: Any, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -192,11 +208,13 @@ def _format_extract(results: List[Dict[str, Any]], fmt: str) -> str:
 
 
 async def _call_search(
-    run_search: RunSearch, arguments: Dict[str, Any]
+    run_search: RunSearch,
+    arguments: Dict[str, Any],
+    tool_name: str = DEFAULT_SEARCH_TOOL_NAME,
 ) -> Dict[str, Any]:
     query = str(arguments.get("query") or "").strip()
     if not query:
-        return _tool_error("forage_search requires a non-empty 'query'.")
+        return _tool_error(f"{tool_name} requires a non-empty 'query'.")
     limit = _clamp_limit(arguments.get("limit"))
     language = arguments.get("lang") or arguments.get("language")
     language = str(language) if language else None
@@ -209,19 +227,21 @@ async def _call_search(
 
 
 async def _call_extract(
-    run_extract: RunExtract, arguments: Dict[str, Any]
+    run_extract: RunExtract,
+    arguments: Dict[str, Any],
+    tool_name: str = DEFAULT_EXTRACT_TOOL_NAME,
 ) -> Dict[str, Any]:
     raw_urls = arguments.get("urls")
     urls = [str(u).strip() for u in raw_urls if str(u).strip()] if isinstance(raw_urls, list) else []
     if not urls:
-        return _tool_error("forage_extract requires at least one URL in 'urls'.")
+        return _tool_error(f"{tool_name} requires at least one URL in 'urls'.")
     if len(urls) > MAX_EXTRACT_URLS:
         return _tool_error(
-            f"forage_extract accepts at most {MAX_EXTRACT_URLS} URLs per call; got {len(urls)}."
+            f"{tool_name} accepts at most {MAX_EXTRACT_URLS} URLs per call; got {len(urls)}."
         )
     fmt = str(arguments.get("format") or "markdown").lower()
     if fmt not in ("markdown", "html"):
-        return _tool_error("forage_extract 'format' must be 'markdown' or 'html'.")
+        return _tool_error(f"{tool_name} 'format' must be 'markdown' or 'html'.")
     only_main = arguments.get("only_main_content", True)
     only_main_content = not (only_main is False)
     results, _cache_state = await run_extract(
@@ -239,6 +259,8 @@ async def handle_rpc(
     run_search: RunSearch,
     run_extract: RunExtract,
     health_payload: HealthPayload,
+    search_name: str = DEFAULT_SEARCH_TOOL_NAME,
+    extract_name: str = DEFAULT_EXTRACT_TOOL_NAME,
 ) -> Response:
     """Handle one JSON-RPC message and build the HTTP response.
 
@@ -293,20 +315,22 @@ async def handle_rpc(
         return JSONResponse(content=_result(request_id, {}))
 
     if method == "tools/list":
-        return JSONResponse(content=_result(request_id, {"tools": TOOLS}))
+        return JSONResponse(
+            content=_result(request_id, {"tools": build_tools(search_name, extract_name)})
+        )
 
     if method == "tools/call":
         name = str(params.get("name") or "")
         raw_arguments = params.get("arguments")
         arguments: Dict[str, Any] = raw_arguments if isinstance(raw_arguments, dict) else {}
         try:
-            if name == "forage_health":
+            if name == HEALTH_TOOL_NAME:
                 text = json.dumps(health_payload(), ensure_ascii=False, indent=2)
                 return JSONResponse(content=_result(request_id, _text_result(text)))
-            if name == "forage_search":
-                result = await _call_search(run_search, arguments)
-            elif name == "forage_extract":
-                result = await _call_extract(run_extract, arguments)
+            if name == search_name:
+                result = await _call_search(run_search, arguments, tool_name=search_name)
+            elif name == extract_name:
+                result = await _call_extract(run_extract, arguments, tool_name=extract_name)
             else:
                 return JSONResponse(
                     content=_error(request_id, -32602, f"Unknown tool: {name or '<empty>'}")
@@ -329,6 +353,8 @@ async def mcp_endpoint(
     run_search: RunSearch,
     run_extract: RunExtract,
     health_payload: HealthPayload,
+    search_name: str = DEFAULT_SEARCH_TOOL_NAME,
+    extract_name: str = DEFAULT_EXTRACT_TOOL_NAME,
 ) -> Response:
     """FastAPI handler for ``POST /mcp`` (auth is the route's dependency)."""
     body = await request.body()
@@ -337,4 +363,6 @@ async def mcp_endpoint(
         run_search=run_search,
         run_extract=run_extract,
         health_payload=health_payload,
+        search_name=search_name,
+        extract_name=extract_name,
     )

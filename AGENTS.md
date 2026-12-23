@@ -162,6 +162,10 @@ The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
 - Three tools only: `forage_health`, `forage_search`, `forage_extract`. They
   dispatch in-process to `run_search`/`run_extract`, so cache identity, auth
   and per-URL errors match REST exactly. Never reimplement extraction there.
+  The search/extract names are configurable (`tools.search_name` /
+  `tools.extract_name`, env `FORAGE_SEARCH_NAME` / `FORAGE_EXTRACT_NAME` and
+  the `FORAGE_TOOL_*` / `FORAGE_*_TOOL_NAME` aliases) so clients can present
+  single-word names; `forage_health` keeps its name.
 - Limits are lower than REST on purpose (`limit` max 20, `urls` max 5) so an
   agent loop cannot fan out unbounded work in one call.
 - No admin tools, no resources, no prompts. The API key is a header, never a

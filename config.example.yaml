@@ -306,6 +306,18 @@ reddit:
   json_api: true           # official reddit .json endpoint; live but usually blocked from DC IPs
   mirror: null             # optional redlib/libredb mirror base URL, e.g. "https://redlib.example.org"
 
+# --- Tools (MCP names) ----------------------------------------
+# Names of the tools served at POST /mcp. Renaming is presentational only:
+# dispatch, schemas and the REST API are unchanged. Clients like OpenWebUI can
+# show single-word names (search / fetch). Env vars win over this file:
+# FORAGE_SEARCH_NAME / FORAGE_EXTRACT_NAME, with the aliases
+# FORAGE_TOOL_SEARCH_NAME / FORAGE_TOOL_EXTRACT_NAME and
+# FORAGE_SEARCH_TOOL_NAME / FORAGE_EXTRACT_TOOL_NAME (older forks used the
+# same names, so existing stack env keeps working).
+tools:
+  search_name: forage_search
+  extract_name: forage_extract
+
 # --- Auth (optional) ------------------------------------------
 # API keys come from env: FORAGE_API_KEYS (comma separated)
 auth:

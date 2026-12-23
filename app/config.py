@@ -120,6 +120,16 @@ DEFAULTS: Dict[str, Any] = {
         "json_api": True,       # official reddit .json endpoint (often blocked from datacenter IPs)
         "mirror": None,         # optional redlib/libredb mirror base URL (e.g. https://redlib.example.org)
     },
+    "tools": {
+        # Names of the tools served at POST /mcp (app/mcp.py). Renaming is
+        # presentational only: dispatch, schemas and the REST API are unchanged.
+        # Env overrides win over the file: FORAGE_SEARCH_NAME / FORAGE_EXTRACT_NAME
+        # (aliases: FORAGE_TOOL_SEARCH_NAME / FORAGE_TOOL_EXTRACT_NAME and
+        # FORAGE_SEARCH_TOOL_NAME / FORAGE_EXTRACT_TOOL_NAME), so clients like
+        # OpenWebUI can keep single-word names such as search / fetch.
+        "search_name": "forage_search",
+        "extract_name": "forage_extract",
+    },
     "auth": {"enabled": False},
 }
 
@@ -157,7 +167,7 @@ RETIRED_SERVER_KEYS = ("reap_orphans", "reap_interval")
 
 # Top-level sections a config file may set. Anything else is reported and
 # ignored (see _filter_known).
-CONFIG_SECTIONS = ("server", "cache", "search", "extract", "browser", "reddit", "auth", "metrics")
+CONFIG_SECTIONS = ("server", "cache", "search", "extract", "browser", "reddit", "tools", "auth", "metrics")
 
 
 def _field_names(cls: type) -> frozenset:
@@ -349,6 +359,20 @@ class RedditConfig:
 
 
 @dataclass(frozen=True)
+class ToolsConfig:
+    """Names of the MCP tools served at ``POST /mcp`` (app/mcp.py).
+
+    Renaming is presentational: dispatch, schemas and the REST API are
+    unchanged. Older Forage forks exposed env-configurable names
+    (``FORAGE_SEARCH_NAME`` / ``FORAGE_EXTRACT_NAME``), so single-word names
+    like ``search`` / ``fetch`` keep working for existing clients.
+    """
+
+    search_name: str = "forage_search"
+    extract_name: str = "forage_extract"
+
+
+@dataclass(frozen=True)
 class AuthConfig:
     enabled: bool = False
 
@@ -361,6 +385,7 @@ class ForageConfig:
     extract: ExtractConfig
     browser: BrowserConfig
     reddit: RedditConfig
+    tools: ToolsConfig
     auth: AuthConfig
     source_path: str
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
@@ -377,6 +402,7 @@ class ForageConfig:
         extract = data.get("extract", {})
         browser = data.get("browser", {})
         reddit = data.get("reddit", {})
+        tools = data.get("tools", {})
         auth = data.get("auth", {})
         metrics = data.get("metrics", {})
         server_params = {}
@@ -455,6 +481,13 @@ class ForageConfig:
             ),
             auth=AuthConfig(**_filter_known("auth", AuthConfig, auth)),
             reddit=RedditConfig(**_filter_known("reddit", RedditConfig, reddit)),
+            tools=ToolsConfig(
+                **_filter_known(
+                    "tools",
+                    ToolsConfig,
+                    {k: (str(v).strip() if isinstance(v, str) else v) for k, v in tools.items()},
+                )
+            ),
             source_path=source_path,
             metrics=MetricsConfig(**_filter_known("metrics", MetricsConfig, metrics)),
         )
@@ -572,6 +605,10 @@ class ForageConfig:
                 raise ValueError(
                     f"reddit.mirror deve ser null ou uma URL http(s): {self.reddit.mirror!r}"
                 )
+        if not str(self.tools.search_name or "").strip():
+            raise ValueError("tools.search_name não pode ser vazio")
+        if not str(self.tools.extract_name or "").strip():
+            raise ValueError("tools.extract_name não pode ser vazio")
         for override in self.extract.domain_overrides:
             if not override.pattern:
                 raise ValueError("extract.domain_overrides: padrão de domínio não pode ser vazio")
@@ -622,10 +659,41 @@ def _apply_env_overrides(merged: Dict[str, Any]) -> None:
     without editing a config that is often a read-only bind mount. The variable
     wins whenever it is present, even when set to an empty string (which
     disables the solver).
+
+    ``FORAGE_SEARCH_NAME`` / ``FORAGE_EXTRACT_NAME`` (and the ``FORAGE_TOOL_*`` /
+    ``FORAGE_*_TOOL_NAME`` aliases) rename the MCP tools served at ``POST /mcp``.
+    Older Forage forks used exactly these variables, so a stack that already
+    carries them (single-word names like ``search`` / ``fetch`` for OpenWebUI)
+    keeps working unchanged. First variable that is set wins, per tool.
     """
+    def _override(section: str, key: str, value: str) -> None:
+        # deep_merge shares nested dicts with DEFAULTS when the file does not
+        # define the section, so copy before writing: an override must never
+        # mutate the built-in defaults (load_config runs many times per process
+        # in tests, and DEFAULTS is module state).
+        section_dict = dict(merged.get(section) or {})
+        section_dict[key] = value
+        merged[section] = section_dict
+
     env_fsr = os.environ.get("FORAGE_FLARESOLVERR_URL")
     if env_fsr is not None:
-        merged.setdefault("browser", {})["flaresolverr_url"] = env_fsr.strip()
+        _override("browser", "flaresolverr_url", env_fsr.strip())
+
+    env_search_name = (
+        os.environ.get("FORAGE_SEARCH_NAME")
+        or os.environ.get("FORAGE_TOOL_SEARCH_NAME")
+        or os.environ.get("FORAGE_SEARCH_TOOL_NAME")
+    )
+    if env_search_name:
+        _override("tools", "search_name", env_search_name.strip())
+
+    env_extract_name = (
+        os.environ.get("FORAGE_EXTRACT_NAME")
+        or os.environ.get("FORAGE_TOOL_EXTRACT_NAME")
+        or os.environ.get("FORAGE_EXTRACT_TOOL_NAME")
+    )
+    if env_extract_name:
+        _override("tools", "extract_name", env_extract_name.strip())
 
 
 def load_config(path: Optional[str] = None) -> ForageConfig:

@@ -164,6 +164,91 @@ class McpHandlerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["error"]["code"], -32700)
 
 
+class McpCustomToolNamesTest(unittest.IsolatedAsyncioTestCase):
+    """tools.search_name / tools.extract_name rename the served tools.
+
+    Older Forage forks exposed these through FORAGE_SEARCH_NAME /
+    FORAGE_EXTRACT_NAME, so OpenWebUI could call single-word tools
+    (search / fetch). The rename is presentational: the health tool keeps
+    its name, and the default names stop dispatching once renamed.
+    """
+
+    def setUp(self):
+        async def run_search(query, limit, language=None, engines=None, bypass_cache=False):
+            return {
+                "success": True,
+                "data": {
+                    "web": [
+                        {"title": "T", "url": "https://example.com/a", "description": "", "position": 1},
+                    ]
+                },
+            }, "miss"
+
+        async def run_extract(urls, fmt="markdown", only_main_content=True, bypass_cache=False, **_kw):
+            return [
+                {"url": urls[0], "content": "body", "raw_content": "body", "method": "static"},
+            ], "miss"
+
+        self.run_search = run_search
+        self.run_extract = run_extract
+
+    async def call(self, raw, **names):
+        response = await handle_rpc(
+            raw,
+            run_search=self.run_search,
+            run_extract=self.run_extract,
+            health_payload=lambda: {"status": "ok"},
+            **names,
+        )
+        return response.status_code, _body(response) if response.body else {}
+
+    async def test_tools_list_reflects_configured_names(self):
+        _, body = await self.call(
+            _rpc(method="tools/list"), search_name="search", extract_name="fetch"
+        )
+        names = [tool["name"] for tool in body["result"]["tools"]]
+        self.assertEqual(names, ["forage_health", "search", "fetch"])
+
+    async def test_dispatch_uses_configured_names(self):
+        _, body = await self.call(
+            _rpc(method="tools/call", params={"name": "search", "arguments": {"query": "x"}}),
+            search_name="search",
+            extract_name="fetch",
+        )
+        self.assertFalse(body["result"]["isError"])
+        self.assertIn("https://example.com/a", body["result"]["content"][0]["text"])
+
+        _, body = await self.call(
+            _rpc(
+                method="tools/call",
+                params={"name": "fetch", "arguments": {"urls": ["https://example.com/ok"]}},
+            ),
+            search_name="search",
+            extract_name="fetch",
+        )
+        self.assertFalse(body["result"]["isError"])
+        self.assertIn("## https://example.com/ok", body["result"]["content"][0]["text"])
+
+    async def test_default_names_stop_dispatching_after_rename(self):
+        _, body = await self.call(
+            _rpc(method="tools/call", params={"name": "forage_search", "arguments": {"query": "x"}}),
+            search_name="search",
+            extract_name="fetch",
+        )
+        self.assertEqual(body["error"]["code"], -32602)
+
+    async def test_error_messages_use_configured_name(self):
+        _, body = await self.call(
+            _rpc(method="tools/call", params={"name": "search", "arguments": {"query": ""}}),
+            search_name="search",
+            extract_name="fetch",
+        )
+        self.assertTrue(body["result"]["isError"])
+        self.assertIn(
+            "search requires a non-empty 'query'", body["result"]["content"][0]["text"]
+        )
+
+
 class McpRouteTest(unittest.IsolatedAsyncioTestCase):
     """The route is mounted on the real app and auth gates it."""
 
@@ -219,6 +304,25 @@ class McpRouteTest(unittest.IsolatedAsyncioTestCase):
                 "/mcp", json=self._payload(), headers={"Authorization": "Bearer route-key"}
             )
             self.assertEqual(allowed.status_code, 200)
+        finally:
+            self.main.config = original
+
+    def test_route_serves_configured_tool_names(self):
+        from dataclasses import replace
+
+        original = self.main.config
+        self.main.config = replace(
+            original,
+            tools=replace(original.tools, search_name="search", extract_name="fetch"),
+        )
+        try:
+            response = self.client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+            self.assertEqual(response.status_code, 200)
+            names = [tool["name"] for tool in response.json()["result"]["tools"]]
+            self.assertEqual(names, ["forage_health", "search", "fetch"])
         finally:
             self.main.config = original
 

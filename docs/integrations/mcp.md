@@ -21,6 +21,16 @@ caches, same timeouts, same per-URL error behavior).
 
 ## Tools
 
+The search and extract tool names are configurable: set `tools.search_name` /
+`tools.extract_name` in the config file, or the env vars
+`FORAGE_SEARCH_NAME` / `FORAGE_EXTRACT_NAME` (aliases:
+`FORAGE_TOOL_SEARCH_NAME` / `FORAGE_TOOL_EXTRACT_NAME` and
+`FORAGE_SEARCH_TOOL_NAME` / `FORAGE_EXTRACT_TOOL_NAME`), so clients can show
+single-word names such as `search` and `fetch`. The rename is presentational:
+schemas, dispatch and the REST API are unchanged, and `forage_health` keeps
+its name. Env vars win over the file; older Forage forks used the same
+variables, so an existing stack env keeps working.
+
 ### `forage_health`
 
 No arguments. Returns the service health payload as JSON text: status,
