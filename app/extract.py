@@ -861,8 +861,13 @@ async def extract_url(
     if html is None:
         return {"url": original_url, "error": "No content extracted"}
 
-    # Hybrid analysis on the static HTML (only relevant when not forced to browser)
-    if not want_browser:
+    # Hybrid analysis on the static HTML (only relevant when not forced to
+    # browser). A page the remote solver already cleared is final: its text
+    # density is what the page served, and re-rendering locally means facing
+    # the same anti-bot wall the solver just passed (prod 23/12/2026: a
+    # 716-char solver result tripped the density check and burned 63s in a
+    # browser render that crashed and changed nothing).
+    if not want_browser and method != "flaresolverr":
         text = _extract_text(html, effective_main, config.extract.max_content_chars)
         needs_render, render_reason = needs_browser_render(
             html, text, config.extract.min_content_chars

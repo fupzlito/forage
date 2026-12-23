@@ -150,6 +150,28 @@ class ExtractHookTest(unittest.IsolatedAsyncioTestCase):
         pool.render.assert_awaited_once()
         self.assertEqual(result["method"], "browser")
 
+    async def test_flaresolverr_result_skips_density_browser_fallback(self):
+        # The solver's page is final even when its text density looks thin:
+        # the hybrid browser fallback must not re-render what the solver just
+        # cleared (prod: 63s of browser burn after a 5.6s solve).
+        config = self._config_with_solver()
+        thin = (
+            "<html><head><title>Index</title></head><body><main>"
+            + LONG_TEXT
+            + ("<!--pad-->" * 10_000)  # ~90 KB: the density check fires
+            + "</main></body></html>"
+        )
+        with patch("app.extract.try_reddit_extract", new=AsyncMock(return_value=None)), \
+             patch("app.extract.fetch_static", new=AsyncMock(return_value=(CHALLENGE_HTML, 200, "https://example.test/", "text/html"))), \
+             patch("app.extract.try_flaresolverr", new=AsyncMock(return_value=thin)) as fsr:
+            pool = _pool()
+            result = await extract_url(config, pool, "https://example.test/index")
+        self.assertEqual(result["method"], "flaresolverr")
+        self.assertIsNone(result.get("error"))
+        fsr.assert_awaited_once()
+        pool.render.assert_not_awaited()
+        self.assertIn("quick brown fox", result["content"])
+
     async def test_flaresolverr_tried_at_most_once(self):
         # Static challenge -> solver called once; if the browser path also
         # ends challenged, the solver is not called a second time.

@@ -113,9 +113,12 @@ The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
 - **Flaresolverr is an optional remote solver** (`app/solver.py`): when
   `browser.flaresolverr_url` is set, the solver is offered (one HTTP call,
   no local browser) before the local browser and Scrapling solver: a
-  challenge page, a static `403`/`429` answer, and a challenged SERP in
-  `app/serp.py` (before the retry burn). At most once per URL, never
-  raises. Solves passive challenges only, not interactive CAPTCHAs.
+  challenge page and a static `403`/`429` answer. At most once per URL,
+  never raises. Solves passive challenges only, not interactive CAPTCHAs.
+  SERP challenges are deliberately NOT offered to it (measured 23/12/2026:
+  they are interactive; the offer only delayed the retry that succeeds).
+  A solver-cleared page skips the hybrid density fallback (its text density
+  is what the page served; re-rendering locally faces the same wall).
 
 ## API contract (critical, tested against the Hermes consumer)
 

@@ -49,7 +49,6 @@ from bs4 import BeautifulSoup
 from . import metrics
 from .browser import resolve_tokens_stateless
 from .config import ForageConfig
-from .solver import try_flaresolverr
 
 logger = logging.getLogger(__name__)
 
@@ -792,7 +791,6 @@ async def _fetch_engine(
     engine_started = time.monotonic()
     http_seconds = 0.0
     failures: List[str] = []
-    solver_tried = False  # one solver offer per engine URL, before the retry burn
     chain: List[Optional[str]] = [None] if getattr(browser, "mode", "local") == "cdp" else list(browser_chain)
     retries = max(0, int(config.browser.search.retries if retries is None else retries))
     backoff = max(0.0, float(config.browser.search.retry_backoff))
@@ -824,66 +822,14 @@ async def _fetch_engine(
             if status == "error":
                 # Challenge / http / parse failure: retry this browser, then
                 # move to the next one in the chain.
-                if (
-                    error_type == "challenge"
-                    and not solver_tried
-                    and (config.browser.flaresolverr_url or "").strip()
-                ):
-                    # A challenged render costs a full browser render per
-                    # retry (measured ~12s each against Google), while a
-                    # passive challenge is one HTTP call to the solver.
-                    # Offer it before burning more renders; once per URL.
-                    solver_tried = True
-                    solver_timeout = max(
-                        1,
-                        min(
-                            int(getattr(config.browser, "flaresolverr_timeout", 25) or 25),
-                            int(config.search.serp_timeout or 20),
-                        ),
-                    )
-                    logger.info("SERP %s challenged, trying Flaresolverr", engine)
-                    solved = await try_flaresolverr(config, url, timeout=solver_timeout)
-                    if solved is not None:
-                        solved_status, _, _ = _classify(engine, str(solved))
-                        if solved_status in ("ok", "no_results"):
-                            try:
-                                solved_results = spec["parse"](str(solved), language)
-                            except Exception as exc:  # noqa: BLE001
-                                logger.warning(
-                                    "SERP %s Flaresolverr parse raised %s", engine, exc
-                                )
-                                solved_results = []
-                            for r in solved_results:
-                                if r.get("resolve"):
-                                    r["resolve_referer"] = url
-                            if solved_status == "ok" and solved_results:
-                                logger.info(
-                                    "SERP %s cleared by Flaresolverr (%d results)",
-                                    engine,
-                                    len(solved_results),
-                                )
-                                metrics.observe_engine(
-                                    engine,
-                                    results=len(solved_results),
-                                    total=time.monotonic() - engine_started,
-                                    http=http_seconds,
-                                    ok=True,
-                                )
-                                return {
-                                    "status": "ok",
-                                    "error_type": None,
-                                    "error": None,
-                                    "results": solved_results,
-                                    "solver": "flaresolverr",
-                                }
-                            if solved_status == "no_results":
-                                return {
-                                    "status": "no_results",
-                                    "error_type": None,
-                                    "error": None,
-                                    "results": [],
-                                    "solver": "flaresolverr",
-                                }
+                #
+                # No Flaresolverr offer here on purpose (measured 23/12/2026):
+                # SERP anti-bot answers (Google "unusual traffic", Brave/DDG
+                # captcha) are interactive and the solver cannot pass them, so
+                # the offer only delayed the retry that usually succeeds
+                # (~25s burned on a challenged Google SERP). The solver earns
+                # its keep on the extract side (Cloudflare/403 pages), where
+                # it clears passive challenges in one call.
                 failures.append(f"{browser_engine or browser.engine}: {error_type} ({detail})")
                 logger.warning(
                     "SERP %s classified %s on browser %s (attempt %d/%d): %s",
@@ -1071,7 +1017,6 @@ async def search_forage(
             **({"error": s["error"]} if s.get("error") else {}),
             **({"url_fallback": unresolved[name]} if unresolved.get(name) else {}),
             **({"off_site": off_site[name]} if off_site.get(name) else {}),
-            **({"solver": s["solver"]} if s.get("solver") else {}),
         }
         for name, s in statuses.items()
     }
