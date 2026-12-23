@@ -105,7 +105,11 @@ async def try_flaresolverr(
         "maxTimeout": request_timeout * 1000,
     }
     try:
-        async with httpx.AsyncClient(timeout=request_timeout + 5) as client:
+        # Cap the wait at the configured solver timeout plus a small epsilon
+        # for connect/response overhead. The old +5s slack stretched every
+        # offer to timeout+5 (prod 23/12/2026: 20s waits on a 15s config),
+        # and on a hung solver that slack is pure waste.
+        async with httpx.AsyncClient(timeout=request_timeout + 2) as client:
             resp = await client.post(_endpoint(base), json=payload)
     except (httpx.HTTPError, ValueError) as exc:
         # Warning, not debug: an unreachable or hung solver is exactly the
