@@ -4,16 +4,17 @@ WORKDIR /srv/forage
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    git \
     && rm -rf /var/lib/apt/lists/*
 
-# Dependencies first (layer caching). Playwright downloads Chromium + system deps.
-# scrapling's stealth session (AsyncStealthySession) uses patchright internally,
-# so patchright's own Chromium build must be installed too, or the browser pool
-# fails to start at boot ("Executable doesn't exist at .../chromium-1248/...").
+# Dependencies first (layer caching).
+# The default engine is scrapling, whose AsyncStealthySession runs on
+# patchright internally, so patchright's Chromium build (plus system deps)
+# is the only browser bundled here. The playwright package stays installed
+# for engine=obscura (remote CDP, no local browser needed); engine=playwright
+# requires `playwright install chromium` once inside the container.
+# Dropping playwright's bundled Chromium saves ~650 MB of image size.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
-    && playwright install --with-deps chromium \
     && patchright install --with-deps chromium
 
 # Application code & templates
