@@ -85,7 +85,7 @@ OpenWebUI / Hermes / LLM Agents
    ├── In-Memory LRU Cache        (Dynamic pre-truncation slice cache)
    ├── Extraction Engine
    │   ├── Document Parser        (PDF, DOCX, XLSX, PPTX, RTF from raw bytes)
-   │   ├── Reddit Multi-Tier Pipeline (Tier 1: .json API → Tier 1.5: Arctic Shift → Tier 2: Redlib → Tier 3: Scrapling Browser)
+   │   ├── Reddit Multi-Tier Pipeline (Tier 1: .json via curl_cffi → Tier 1b: old.reddit → Tier 1.5: Arctic Shift → Tier 3: browser)
    │   ├── Static Extractor       (httpx + trafilatura markdown)
    │   └── Browser Extractor      (Scrapling / Playwright / Mozilla Readability.js)
    └── SearXNG Client             (Engine suspension, deduplication, snippet caps)
@@ -163,6 +163,31 @@ Start the container:
 ```bash
 docker compose up -d
 ```
+
+### External CDP Browser (optional, `engine: cdp`)
+
+The shipped `docker-compose.yml` includes a `chromium` service (`lscr.io/linuxserver/chromium`) for a persistent, logged-in browser reachable by Forage over CDP on the shared docker network. No local browser is launched inside the Forage container — `min_idle`/`max_instances` become client-side concurrency caps, and the static path keeps working with no browser at all.
+
+1. Start the browser (it is not started by `docker compose up -d` alone):
+
+```bash
+docker compose up -d chromium
+```
+
+2. Open `https://localhost:3001` (loopback only; the HTTPS GUI includes a terminal with passwordless sudo), log into Reddit/other sites, and let cookies persist in the `./chromium-config` volume. Remove the `127.0.0.1:3001:3001` mapping once cookies are set.
+
+3. Point Forage at it:
+
+```bash
+# in docker-compose.yml environment (or your config.yaml browser section):
+#   - FORAGE_BROWSER_ENGINE=cdp
+#   - FORAGE_BROWSER_CDP_URL=http://chromium:9222
+#   (or: browser: {engine: cdp, cdp_url: "http://chromium:9222"})
+```
+
+The `chromium` service sets `CHROME_CLI=--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*`; 9222 stays on the docker network only. Verify from the forage container before relying on it: `curl -s http://chromium:9222/json/version` should return a `webSocketDebuggerUrl`. `obscura` is a backwards-compatible alias for `cdp`.
+
+Note: the local scrapling session still handles the anonymous Cloudflare path (`solve_cloudflare` / `fallback_solver`), which a CDP attach does not provide. Flaresolverr is unaffected.
 
 If SearXNG is not already running, create the shared network first:
 
@@ -308,6 +333,8 @@ extract:
     reddit.com:
       engine: readability
       timeout: 30
+      scroll: true
+      force_render: true
       # Optional: pass your logged-in cookies for unrestricted sub-second .json pulls
       # cookies:
       #   reddit_session: "..."
@@ -338,6 +365,7 @@ All settings can be dynamically overridden via Docker environment variables with
 | `FORAGE_DEFAULT_ENGINES` | Comma-separated default engine filter when no engine is specified | `google,bing,brave,duckduckgo,qwant` |
 | `FORAGE_AVAILABLE_ENGINES` | Comma-separated engine catalog (optional; overrides auto-discovery) | *Auto-discovered from SearXNG* |
 | `FORAGE_BROWSER_ENGINE` | Browser engine (`scrapling`, `playwright`, `patchright`, `cdp`) | `scrapling` |
+| `FORAGE_BROWSER_CDP_URL` | Remote CDP endpoint URL when `engine=cdp` (e.g. `http://chromium:9222`) | `""` |
 | `FORAGE_EXTRACT_ENGINE` | Markdown extraction engine (`trafilatura`, `readability`) | `trafilatura` |
 | `FORAGE_SEARCH_NAME` | Custom tool name exposed to LLMs for web search | `web_search` |
 | `FORAGE_EXTRACT_NAME` | Custom tool name exposed to LLMs for web extraction | `web_extract` |

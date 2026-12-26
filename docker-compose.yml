@@ -13,9 +13,12 @@ services:
       - FORAGE_REQUIRE_MAX_CHARS=false         # require LLMs to budget token limits per URL
       - FORAGE_SEARXNG_URL=http://searxng:8080 # SearXNG metasearch instance
       - FORAGE_DEFAULT_ENGINES=google-cse,brave,bing,duckduckgo,startpage # default engines queried when search engine(s) omitted by LLMs
+#     - FORAGE_BROWSER_ENGINE=cdp            # remote CDP: no local browser in forage (see chromium service below)
+#     - FORAGE_BROWSER_CDP_URL=http://chromium:9222  # CDP endpoint on the shared docker network
 #     - FORAGE_REDDIT_SESSION="your_session_cookie_here"     # optional: logged-in reddit session (quote string to escape special characters)
 #     - FORAGE_REDDIT_TOKEN_V2="your_token_v2_cookie_here"   # optional: reddit token_v2 cookie (quote string to escape special characters)
-#     - FORAGE_REDDIT_MIRROR=your-redlib-host  # tier 2 redlib mirror (set to enable tier 2; all public mirrors are Anubis/Turnstile-blocked)
+#     - FORAGE_REDDIT_IMPERSONATE=chrome131  # curl_cffi impersonation for Tier 1 .json (TLS fingerprint)
+#     - FORAGE_REDDIT_BROWSER_FALLBACK=true   # Tier 3 browser fallback when Tier 1/1.5 miss (default true)
 #     - FORAGE_REDDIT_ARCTIC_SHIFT=true        # tier 1.5 Arctic Shift archive for thread comments (default true)
 #     - FORAGE_YOUTUBE_API_KEY="your_youtube_key_here"      # enables youtube_search (YouTube Data API v3)
 #   volumes:
@@ -30,6 +33,30 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # External CDP browser (opt-in, engine: cdp). Persistent profile in /config,
+  # 9222 reachable only on the shared docker network; 3001 loopback-only for
+  # interactive login. Remove the 3001 mapping once cookies are set.
+  #   docker compose up -d chromium   # then: docker compose up -d forage
+  #   # with FORAGE_BROWSER_ENGINE=cdp + FORAGE_BROWSER_CDP_URL=http://chromium:9222
+  chromium:
+    image: lscr.io/linuxserver/chromium:latest
+    container_name: chromium
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/New_York
+      - CUSTOM_USER=you
+      - PASSWORD=<strong-password>
+      - CHROME_CLI=--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*
+    volumes:
+      - ./chromium-config:/config
+    ports:
+      - "127.0.0.1:3001:3001"   # HTTPS GUI, loopback only (remove after login)
+    networks:
+      - searxng_default
 
 # SearXNG must run on this shared network so Forage can call it as searxng:8080.
 # See docs/SEARXNG.md. If your SearXNG compose uses another project name,
