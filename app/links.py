@@ -121,7 +121,8 @@ def _classify(url: str, text: str) -> Tuple[int, bool]:
     return penalty, file_like
 
 
-def _score(url: str, text: str) -> int:
+def _score(url: str, text: str) -> Tuple[int, bool]:
+    """Return (score, file_like) in one pass -- _classify is called once."""
     s = 0
     t = text.strip()
     if len(t) >= 30:
@@ -134,14 +135,15 @@ def _score(url: str, text: str) -> int:
         s -= 3
     if _DATE_SEG.search(url):
         s += 3
-    s += _classify(url, t)[0]
+    penalty, file_like = _classify(url, t)
+    s += penalty
     if len([p for p in urlparse(url).path.split("/") if p]) >= 2:
         s += 1
     if t.endswith((".", "?", "!")):
         s += 1
     if _SENTENCE_ANCHOR.search(t):
         s += 1
-    return s
+    return s, file_like
 
 
 def _salvage_url(url: str) -> str:
@@ -206,7 +208,7 @@ def extract_page_links(
         if not cu.startswith("http"):
             continue
         try:
-            if is_navigation_page(cu):
+            if is_navigation_page(cu) and not _RELEASE_SEG.search(urlparse(cu).path or ""):
                 continue
         except Exception:  # noqa: BLE001
             pass
@@ -216,9 +218,13 @@ def extract_page_links(
         if prev is None or len(text) > len(prev):
             seen[key] = text
 
+    # Classify each link once: _score returns (score, file_like). The file
+    # boolean travels with the item so the fallback never re-classifies.
+    # Item shape: (score, file_like, text, url).
     scored = sorted(
-        ((_score(u, t), t, u) for u, t in seen.items()),
-        key=lambda x: (-x[0], -len(x[1])),
+        ((score, file_like, t, u) for u, t in seen.items()
+         for score, file_like in (_score(u, t),)),
+        key=lambda x: (-x[0], -len(x[2])),
     )
     # min_score is a preference, not a gate: on pages that are not
     # article-indexes at all (GitHub releases, docs, download pages) hiding
@@ -227,5 +233,5 @@ def extract_page_links(
     # links available -- never to nav/marketing junk, which stays dropped.
     keep = [item for item in scored if item[0] >= min_score]
     if not keep:
-        keep = [item for item in scored if _classify(item[2], item[1])[1]]
-    return [{"text": t, "url": u} for _, t, u in keep[:max_links]]
+        keep = [item for item in scored if item[1]]
+    return [{"text": t, "url": u} for _, _, t, u in keep[:max_links]]

@@ -126,3 +126,35 @@ class TestFileLinkScoring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReleaseTagExemption(unittest.TestCase):
+    """GitHub release tags are navigation to courlan; keep them anyway."""
+
+    def test_release_tag_survives_nav_check(self):
+        html = (
+            "<html><body>"
+            '<a href="/fupzlito/forage/releases/tag/v1.2.3">Release notes for version 1.2.3</a>'
+            '<a href="/fupzlito/forage/releases/download/v1.2.3/forage-linux-x86_64.tar.gz">'
+            "forage-linux-x86_64.tar.gz</a>"
+            "</body></html>"
+        )
+        res = extract_page_links(html, "https://github.com/")
+        urls = [r["url"] for r in res]
+        self.assertIn(
+            "https://github.com/fupzlito/forage/releases/tag/v1.2.3",
+            urls,
+        )
+        self.assertIn(
+            "https://github.com/fupzlito/forage/releases/download/v1.2.3/forage-linux-x86_64.tar.gz",
+            urls,
+        )
+
+    def test_plain_nav_still_dropped(self):
+        html = (
+            "<html><body>"
+            '<a href="/category/news/">US News</a>'
+            '<a href="/about/">About us</a>'
+            "</body></html>"
+        )
+        self.assertEqual(extract_page_links(html, "https://example.com/"), [])
