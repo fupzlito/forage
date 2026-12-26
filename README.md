@@ -166,17 +166,23 @@ docker compose up -d
 
 ### External CDP Browser (optional, `engine: cdp`)
 
-The shipped `docker-compose.yml` includes a `chromium` service (`lscr.io/linuxserver/chromium`) for a persistent, logged-in browser reachable by Forage over CDP on the shared docker network. No local browser is launched inside the Forage container — `min_idle`/`max_instances` become client-side concurrency caps, and the static path keeps working with no browser at all.
+The shipped `docker-compose.yml` includes an opt-in `chromium` service
+(`lscr.io/linuxserver/chromium`, profile `cdp`) reachable by Forage over CDP
+on the shared docker network. No local browser is launched inside the Forage
+container — `min_idle`/`max_instances` become client-side concurrency caps,
+and the static path keeps working with no browser at all. The browser is
+stateless: each extraction gets an isolated context, so cookies stay scoped
+to configured domains and history/session state does not accumulate. Cookies
+come from config/env (`FORAGE_REDDIT_SESSION`, `FORAGE_REDDIT_TOKEN_V2`,
+domain `cookies`), not from a logged-in browser profile.
 
-1. Start the browser (it is not started by `docker compose up -d` alone):
+1. Start the browser (opt-in; not part of a plain `docker compose up -d`):
 
 ```bash
-docker compose up -d chromium
+docker compose --profile cdp up -d chromium
 ```
 
-2. Open `https://localhost:3001` (loopback only; the HTTPS GUI includes a terminal with passwordless sudo), log into Reddit/other sites, and let cookies persist in the `./chromium-config` volume. Remove the `127.0.0.1:3001:3001` mapping once cookies are set.
-
-3. Point Forage at it:
+2. Point Forage at it:
 
 ```bash
 # in docker-compose.yml environment (or your config.yaml browser section):
@@ -185,9 +191,15 @@ docker compose up -d chromium
 #   (or: browser: {engine: cdp, cdp_url: "http://chromium:9222"})
 ```
 
-The `chromium` service sets `CHROME_CLI=--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*`; 9222 stays on the docker network only. Verify from the forage container before relying on it: `curl -s http://chromium:9222/json/version` should return a `webSocketDebuggerUrl`. `obscura` is a backwards-compatible alias for `cdp`.
+The `chromium` service sets `CHROME_CLI=--remote-debugging-port=9222
+--remote-debugging-address=0.0.0.0 --remote-allow-origins=*`; 9222 stays on
+the docker network only. Verify from the forage container before relying on
+it: `curl -s http://chromium:9222/json/version` should return a
+`webSocketDebuggerUrl`. `obscura` is a backwards-compatible alias for `cdp`.
 
-Note: the local scrapling session still handles the anonymous Cloudflare path (`solve_cloudflare` / `fallback_solver`), which a CDP attach does not provide. Flaresolverr is unaffected.
+Note: the local scrapling session still handles the anonymous Cloudflare
+path (`solve_cloudflare` / `fallback_solver`), which a CDP attach does not
+provide. Flaresolverr is unaffected.
 
 If SearXNG is not already running, create the shared network first:
 
