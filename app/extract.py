@@ -30,11 +30,12 @@ from urllib.parse import urlparse
 
 import httpx
 import trafilatura
-from markdownify import markdownify as _markdownify
+from markdownify import MarkdownConverter
 
 from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
+from .links import extract_page_links, is_navigation
 from .solver import try_flaresolverr
 from .reddit import (
     arctic_shift_to_reddit_json,
@@ -621,6 +622,16 @@ def _extract_text(html: str, only_main_content: bool, max_chars: int) -> str:
         text = _plain_text(html)
     return text[:max_chars]
 
+
+class _ArticleMarkdown(MarkdownConverter):
+    """Skip site chrome while walking the DOM markdownify already parsed."""
+
+    def process_tag(self, node, parent_tags=None):
+        if is_navigation(node.name, node.get("role")):
+            return ""
+        return super().process_tag(node, parent_tags)
+
+
 def _to_output(
     html: str,
     fmt: str,
@@ -639,7 +650,8 @@ def _to_output(
     if fmt == "html":
         return html, html[:max_chars]
     if readability:
-        content = _markdownify(html, heading_style="ATX")
+        converter = _ArticleMarkdown if main else MarkdownConverter
+        content = converter(heading_style="ATX").convert(html)
         return content, (content if raw_md else html[:max_chars])
     content = _extract_text(html, main, max_chars)
     return content, (content if raw_md else html[:max_chars])
@@ -1338,9 +1350,10 @@ async def extract_url(
     # In-page content links: ranked article links found in the fetched HTML.
     # Document-wide + scoring (see app/links.py); never raises.
     try:
-        from .links import extract_page_links
-
-        page_links = extract_page_links(html, original_url, max_links=MAX_LINKS) if isinstance(html, str) else []
+        page_links = extract_page_links(
+            html, original_url, max_links=MAX_LINKS,
+            exclude_navigation=readability_rendered and effective_main and output_format != "html",
+        ) if isinstance(html, str) else []
     except Exception:  # noqa: BLE001
         page_links = []
 

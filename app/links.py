@@ -168,8 +168,13 @@ def _salvage_url(url: str) -> str:
         return ""
 
 
+def is_navigation(tag: str, role: str) -> bool:
+    """Only explicit navigation/search containers, not article headers or sidebars."""
+    return tag == "nav" or (role or "").strip().lower() in ("navigation", "search")
+
+
 def extract_page_links(
-    html: str, base_url: str, max_links: int = 10, min_score: int = 3
+    html: str, base_url: str, max_links: int = 10, min_score: int = 3, *, exclude_navigation: bool = False
 ) -> List[Dict[str, str]]:
     """Return ranked in-page content links: [{"text": str, "url": str}].
 
@@ -184,6 +189,8 @@ def extract_page_links(
 
     seen: Dict[str, str] = {}
     for a in doc.iter("a"):
+        if exclude_navigation and any(is_navigation(n.tag, n.get("role")) for n in a.iterancestors()):
+            continue
         href = (a.get("href") or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
             continue
