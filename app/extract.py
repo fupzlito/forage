@@ -49,21 +49,30 @@ from .reddit import (
 logger = logging.getLogger(__name__)
 
 
-def clamp_output(res: Dict[str, Any], max_chars: Optional[int]) -> Dict[str, Any]:
-    """Apply a per-request ``max_chars`` truncation.
+DEFAULT_LINKS = 10
+MAX_LINKS = 30
 
-    Pure operator: never mutates the input, and returns the original dict
-    untouched when no clamp applies (safe to call on cached results)."""
-    if not max_chars or "content" not in res:
+
+def clamp_output(
+    res: Dict[str, Any], max_chars: Optional[int], max_links: int = DEFAULT_LINKS
+) -> Dict[str, Any]:
+    """Slice each field independently, copying only when a limit applies."""
+    content = res.get("content") or ""
+    raw = res.get("raw_content") or ""
+    links = res.get("links") or []
+    if len(links) <= max_links and (not max_chars or max(len(content), len(raw)) <= max_chars):
         return res
-    full_len = len(res["content"])
-    if full_len <= max_chars:
-        return res
-    truncated = dict(res)
-    truncated["content"] = res["content"][:max_chars] + f"\n\n[TRUNCATED at {max_chars:,} of {full_len:,} chars]"
-    if "raw_content" in res:
-        truncated["raw_content"] = res["raw_content"][:max_chars]
-    return truncated
+    out = res.copy()
+    if max_chars and len(content) > max_chars:
+        out["content"] = content[:max_chars] + f"\n\n[TRUNCATED at {max_chars:,} of {len(content):,} chars]"
+    if max_chars and len(raw) > max_chars:
+        out["raw_content"] = raw[:max_chars]
+    if len(links) > max_links:
+        if max_links:
+            out["links"] = links[:max_links]
+        else:
+            out.pop("links")
+    return out
 
 
 def _raw_content_redundant(raw: str, content: str) -> bool:
@@ -1331,7 +1340,7 @@ async def extract_url(
     try:
         from .links import extract_page_links
 
-        page_links = extract_page_links(html, original_url) if isinstance(html, str) else []
+        page_links = extract_page_links(html, original_url, max_links=MAX_LINKS) if isinstance(html, str) else []
     except Exception:  # noqa: BLE001
         page_links = []
 

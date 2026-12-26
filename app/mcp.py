@@ -21,7 +21,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .auth import key_is_valid, load_api_keys
 from .browser import BrowserPool
 from .config import ForageConfig
-from .extract import clamp_output, extract_url
+from .extract import DEFAULT_LINKS, MAX_LINKS, clamp_output, extract_url
 from .searxng import search_searxng
 from .youtube import search_youtube
 
@@ -43,6 +43,7 @@ async def _extract_one(
     timeout: Optional[int] = None,
     engine: Optional[str] = None,
     max_chars: Optional[int] = None,
+    max_links: int = DEFAULT_LINKS,
 ) -> Dict[str, Any]:
     """Fetch + clamp a single URL's extraction result in one place.
 
@@ -50,6 +51,8 @@ async def _extract_one(
     chat stream) so the gather -> clamp -> error-handling pipeline cannot drift.
     Error classification is left to the caller, since each front-end wraps the
     result differently (plain dict vs. SSE chunk vs. error_type tagging)."""
+    if type(max_links) is not int or not 0 <= max_links <= MAX_LINKS:
+        raise ValueError(f"max_links must be an integer between 0 and {MAX_LINKS}")
     result = await extract_url(
         config,
         browser_pool,
@@ -62,9 +65,8 @@ async def _extract_one(
         timeout=timeout,
         engine=engine,
     )
-    # Per-request max_chars truncation, applied identically everywhere.
     # clamp_output is pure (no mutation), so cached dicts stay untouched.
-    return clamp_output(result, max_chars)
+    return clamp_output(result, max_chars, max_links)
 
 def _parse_urls(raw: Any) -> List[str]:
     """Normalize a urls/url argument into a list of stripped URL strings.
@@ -286,6 +288,13 @@ def get_tool_definitions(config: ForageConfig) -> List[Dict[str, Any]]:
                 ),
                 "minimum": 500,
                 "maximum": config.extract.max_content_chars,
+            },
+            "max_links": {
+                "type": "integer",
+                "description": render_prompt(extract_params["max_links"], context),
+                "minimum": 0,
+                "maximum": MAX_LINKS,
+                "default": DEFAULT_LINKS,
             },
             "formats": {
                 "type": "array",
@@ -516,6 +525,7 @@ async def execute_tool_call(
                     timeout=timeout,
                     engine=engine,
                     max_chars=max_chars,
+                    max_links=arguments.get("max_links", DEFAULT_LINKS),
                 )
             except Exception as exc:  # noqa: BLE001
                 error_msg = str(exc)
@@ -985,6 +995,7 @@ async def v1_tools_call(
                             timeout=timeout,
                             engine=engine,
                             max_chars=max_chars,
+                            max_links=arguments.get("max_links", DEFAULT_LINKS),
                         )
                     except Exception as exc:  # noqa: BLE001
                         return {"url": u, "error": str(exc)}
@@ -1164,6 +1175,7 @@ async def _stream_openai_chat_completions(
                     timeout=timeout,
                     engine=engine,
                     max_chars=max_chars,
+                    max_links=args.get("max_links", DEFAULT_LINKS),
                 )
             except Exception as exc:  # noqa: BLE001
                 return pos, {"url": u, "error": str(exc)}
@@ -1255,6 +1267,8 @@ async def post_v1_chat_completions(
         args = {"urls": urls if urls else [query]}
         if body.get("max_chars"):
             args["max_chars"] = body.get("max_chars")
+        if "max_links" in body:
+            args["max_links"] = body["max_links"]
     else:
         tool_name = search_name
         args = {"query": query or "test"}

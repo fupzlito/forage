@@ -52,6 +52,7 @@ Everything built on top of commit `93920b3` has been vibecoded to transform Fora
   - Optional standalone `prompts.yaml` file support.
 - 📏 **LLM Character Budgeting (`max_chars` & `require_max_chars`)**:
   - Allows LLMs to specify character budgets per URL with clear inline `[TRUNCATED at X of Y chars]` markers.
+  - `max_links` returns up to 10 ranked links per URL by default. Set it to 0 to omit links or up to 30 for index pages. Anchor text is capped at 200 characters. Link and content limits apply independently after cache lookup.
   - Configurable `require_max_chars` setting to prompt models to budget tokens responsibly.
 - 🛡️ **Per-Domain Auth Overrides (`headers` & `cookies`)**:
   - Pass custom HTTP headers and session cookies (e.g. `reddit_session`, `token_v2`) per domain override directly into static HTTP and browser sessions.

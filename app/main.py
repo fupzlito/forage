@@ -22,7 +22,7 @@ from .auth import extract_bearer, key_is_valid, load_api_keys
 from .browser import BrowserPool
 from .cache import TTLCache
 from .config import load_config
-from .extract import clamp_output
+from .extract import DEFAULT_LINKS, MAX_LINKS, clamp_output
 from .mcp import _extract_one, mcp_router
 from .searxng import get_live_available_engines, search_searxng
 
@@ -173,6 +173,10 @@ class ExtractRequest(BaseModel):
         ge=500,
         le=config.extract.max_content_chars,
         description="Optional maximum characters to return per URL. Truncates long pages to save context.",
+    )
+    max_links: int = Field(
+        default=DEFAULT_LINKS, ge=0, le=MAX_LINKS, strict=True,
+        description="Maximum ranked links per URL. Set to 0 to omit links.",
     )
     stream: bool = Field(
         default=False,
@@ -422,7 +426,9 @@ async def extract(
                 only_main_content=req.only_main_content,
                 timeout=req.timeout,
                 engine=req.engine,
-                max_chars=req.max_chars,
+                # Preserve full results for the cache. Streaming bypasses it.
+                max_chars=req.max_chars if is_stream else None,
+                max_links=req.max_links if is_stream else MAX_LINKS,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Extract failed for %s", url)
@@ -448,7 +454,7 @@ async def extract(
     if cache_enabled:
         cached = extract_cache.get(key)
         if cached is not None and isinstance(cached, dict):
-            truncated_data = [clamp_output(r, req.max_chars) for r in cached.get("data", [])]
+            truncated_data = [clamp_output(r, req.max_chars, req.max_links) for r in cached.get("data", [])]
             return JSONResponse(content={"success": True, "data": truncated_data}, headers={"X-Forage-Cache": "hit"})
 
     full_results = await asyncio.gather(*(_extract_one_full(u, idx + 1) for idx, u in enumerate(req.urls)))
@@ -457,7 +463,7 @@ async def extract(
     if cache_enabled and all_ok:
         extract_cache.set(key, {"success": True, "data": full_results}, ttl=config.cache.extract.ttl)
 
-    truncated_data = [clamp_output(r, req.max_chars) for r in full_results]
+    truncated_data = [clamp_output(r, req.max_chars, req.max_links) for r in full_results]
     has_success = any("error" not in r for r in full_results)
     payload = {"success": has_success, "data": truncated_data}
     header = "miss" if cache_enabled else ("bypass" if bypass else "disabled")

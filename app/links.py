@@ -5,7 +5,7 @@ Document-wide lxml parse -> absolutize -> dedupe (keep longest anchor text)
 salvage path for file URLs on courlan's extension blacklist),
 is_navigation_page drop -> heuristic score (one _classify call covers
 segments/files/releases) -> prefer score >= 3 (fall back to the best
-file-like links when nothing clears it), cap 15.
+file-like links when nothing clears it), cap at max_links.
 
 Measured (2026-12-26, live curl fetches): nypost.com -> 15 real articles
 (score 9, /2026/12/25/ paths); arstechnica.com -> 15 (score 6-8);
@@ -162,7 +162,7 @@ def _salvage_url(url: str) -> str:
 
 
 def extract_page_links(
-    html: str, base_url: str, max_links: int = 15, min_score: int = 3
+    html: str, base_url: str, max_links: int = 10, min_score: int = 3
 ) -> List[Dict[str, str]]:
     """Return ranked in-page content links: [{"text": str, "url": str}].
 
@@ -225,4 +225,4 @@ def extract_page_links(
     keep = [item for item in scored if item[0] >= min_score]
     if not keep:
         keep = [item for item in scored if item[1]]
-    return [{"text": t, "url": u} for _, _, t, u in keep[:max_links]]
+    return [{"text": t[:200], "url": u} for _, _, t, u in keep[:max_links]]

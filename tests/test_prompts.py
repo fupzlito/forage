@@ -80,6 +80,10 @@ class TestPrompts(unittest.TestCase):
         self.assertEqual(schema["required"], ["urls"])
         self.assertEqual(schema["properties"]["max_chars"]["maximum"], config_default.extract.max_content_chars)
 
+        links = schema["properties"]["max_links"]
+        self.assertEqual((links["minimum"], links["default"], links["maximum"]), (0, 10, 30))
+        self.assertNotIn("max_links", schema["required"])
+
         # 2. Config with require_max_chars=True and custom max_content_chars
         config_req = ForageConfig.from_dict(
             {"extract": {"require_max_chars": True, "max_content_chars": 50000}},

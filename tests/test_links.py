@@ -53,7 +53,7 @@ class TestExtractPageLinks(unittest.TestCase):
             for i in range(30)
         )
         res = extract_page_links(f"<html>{html}</html>", "https://example.com/")
-        self.assertLessEqual(len(res), 15)
+        self.assertEqual(len(res), 10)
 
     def test_bad_html_never_raises(self):
         self.assertEqual(extract_page_links("", "https://example.com/"), [])
