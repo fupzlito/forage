@@ -16,6 +16,7 @@ citation_guidelines: >
   Place periods before citation links: 'Shares fell 4%. [CNBC](url)'.
   List any remaining uncited sources under a 'Sources' heading at the bottom.
   Never duplicate a source that was already cited inline.
+  On index pages, use the article URLs in the text or supplementary LINKS. Fetch individual articles with {extract_name} before citing their contents.
 
 # Web search tool description template
 # Supports placeholders: {year}, {default_engines}, {available_engines}, {citation_guidelines}
@@ -57,7 +58,7 @@ extract_params:
   wait_for: "Optional CSS selector or delay in seconds to wait for before extracting (browser mode only)."
   engine: "Extraction engine: 'trafilatura' (default) or 'readability' (Mozilla Readability.js, better for e-commerce and forums)."
   timeout: "Maximum extraction timeout per URL in seconds (1 to 120)."
-  max_links: "Maximum ranked links per URL (0 to 30, default 10). Set to 0 to omit links."
+  max_links: "Maximum supplementary links per URL (0 to 30, default 10). Set to 0 to omit the list. Inline links remain."
   max_chars: "{max_chars_requirement} maximum characters to return (applied per URL) (500 to {max_content_chars}). Truncates long pages to save context."
   formats: "Desired output format: ['markdown'] (default) or ['html']."
 

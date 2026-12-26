@@ -41,6 +41,22 @@ class TestExtractPageLinks(unittest.TestCase):
         self.assertEqual(len(matches), 1)
         self.assertTrue(len(matches[0]["text"]) > 20)
 
+    def test_card_uses_heading_over_preview_and_duplicate_image(self):
+        html = """<a href="/article/123456"><img alt="A much longer description of the scene"></a>
+        <a href="/article/123456" aria-label="Wrong label"><span>12 hrs ago</span>
+        <h2>Economic <em>outlook</em></h2><p>Preview goes here</p></a>"""
+        self.assertEqual(extract_page_links(html, "https://example.org/")[0]["text"], "Economic outlook")
+
+    def test_label_fallbacks(self):
+        for attrs, children, expected in (
+            ('aria-label="Accessible title"', "Text", "Accessible title"),
+            ("", "<span>First</span><span>Second</span>", "First Second"),
+            ("", '<img alt="Image description">', "Image description"),
+            ("", "A" * 195 + " anotherword", "A" * 195),
+        ):
+            html = f'<a href="/article/123456" {attrs}>{children}</a>'
+            self.assertEqual(extract_page_links(html, "https://example.org/")[0]["text"], expected)
+
     def test_nav_and_anchor_fragment_dropped(self):
         res = extract_page_links(FIXTURE, "https://example.com/")
         urls = [r["url"] for r in res]

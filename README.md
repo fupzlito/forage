@@ -52,7 +52,7 @@ Everything built on top of commit `93920b3` has been vibecoded to transform Fora
   - Optional standalone `prompts.yaml` file support.
 - 📏 **LLM Character Budgeting (`max_chars` & `require_max_chars`)**:
   - Allows LLMs to specify character budgets per URL with clear inline `[TRUNCATED at X of Y chars]` markers.
-  - `max_links` returns up to 10 ranked links per URL by default. Set it to 0 to omit links or up to 30 for index pages. Anchor text is capped at 200 characters. Link and content limits apply independently after cache lookup.
+  - `max_links` adds up to 10 supplementary links per URL by default (0 to 30). After applying `max_chars`, Forage skips destinations already in the visible Markdown. Shorter requests can surface links beyond the cutoff, including on cache hits. Set `max_links=0` to omit the list while keeping inline links. Labels prefer headings and are capped at 200 characters.
   - Configurable `require_max_chars` setting to prompt models to budget tokens responsibly.
 - 🛡️ **Per-Domain Auth Overrides (`headers` & `cookies`)**:
   - Pass custom HTTP headers and session cookies (e.g. `reddit_session`, `token_v2`) per domain override directly into static HTTP and browser sessions.

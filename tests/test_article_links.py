@@ -35,3 +35,18 @@ class TestReadability(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Watch Live", full)
         self.assertEqual(raw, INDEX)
         self.assertEqual(_to_output(INDEX, "markdown", True, True, 5000, False)[1], INDEX)
+
+    async def test_bbc_card_in_final_response(self):
+        from app.mcp import execute_tool_call
+
+        config = ForageConfig.from_dict({}, "test")
+        pool = AsyncMock()
+        pool.render.return_value = {"title": "World", "content": INDEX}
+        args = {"urls": ["https://www.bbc.com/news/world"], "force_render": True, "engine": "readability"}
+        with patch("app.extract._is_ssrf_safe", return_value=True):
+            result = await execute_tool_call("web_extract", args, config, pool)
+        text = result["formatted_text"]
+        self.assertEqual(text.count("/news/articles/alpha"), 1)
+        self.assertIn("Preview text.", text)
+        self.assertNotIn("LINKS:", text)
+        self.assertNotIn("Site search", text)

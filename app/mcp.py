@@ -48,6 +48,7 @@ async def _extract_one(
     engine: Optional[str] = None,
     max_chars: Optional[int] = None,
     max_links: int = DEFAULT_LINKS,
+    defer_limits: bool = False,
 ) -> Dict[str, Any]:
     """Fetch + clamp a single URL's extraction result in one place.
 
@@ -69,7 +70,9 @@ async def _extract_one(
         timeout=timeout,
         engine=engine,
     )
-    # clamp_output is pure (no mutation), so cached dicts stay untouched.
+    # Cache all candidates. A link visible now may be missing on a shorter read.
+    if defer_limits:
+        return result
     return clamp_output(result, max_chars, max_links)
 
 def _parse_urls(raw: Any) -> List[str]:
@@ -413,16 +416,17 @@ def _format_extract_block(result: dict, position: int, config: ForageConfig) -> 
         lines.append(f"URL: {url}")
     if title and content.partition("\n")[0].strip() != f"# {title}" and f"[{title}](" not in citation:
         lines.append(f"TITLE: {title}")
-    if result.get("links"):
-        lines.append("LINKS:")
-        for link in result["links"]:
-            lines.append(f"- [{str(link.get('text', '')).strip()}]({link.get('url', '')})")
     include_fav = config.extract.include_favicon
     if include_fav is None:
         include_fav = config.tools.include_favicon
     if include_fav and result.get("favicon"):
         lines.append(f"FAVICON: {result['favicon']}")
-    return "\n".join(lines) + "\n\n" + content
+    lines.extend(["", content])
+    if result.get("links"):
+        lines.append("\nLINKS:")
+        for link in result["links"]:
+            lines.append(f"- [{str(link.get('text', '')).strip()}]({link.get('url', '')})")
+    return "\n".join(lines)
 
 
 async def execute_tool_call(

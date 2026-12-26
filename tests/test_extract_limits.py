@@ -69,3 +69,43 @@ class TestExtractLimits(unittest.TestCase):
     def test_anchor_length(self):
         links = extract_page_links(f'<a href="/article/123456">{"a" * 400}</a>', self.url)
         self.assertEqual(len(links[0]["text"]), 200)
+
+    def test_cached_full_response_can_recover_links_after_truncation(self):
+        self.full["content"] = "[First](/0/#intro)\n" + "x" * 600 + "\n[Second](/1)"
+        self.full["links"] = self.full["links"][:2]
+        args = {"urls": [self.url], "max_links": 1}
+        full = self.client.post("/extract", json=args)
+        self.assertNotIn("links", full.json()["data"][0])
+        short = self.client.post("/extract", json={**args, "max_chars": 500})
+        self.assertEqual(short.headers["X-Forage-Cache"], "hit")
+        self.assertEqual(short.json()["data"][0]["links"], self.full["links"][1:])
+        self.fetch.assert_awaited_once()
+        self.assertEqual(len(self.full["links"]), 2)
+
+    def test_visible_targets_and_distinct_queries(self):
+        paths = ["article?id=1", "article?id=2", "story", "story-long", "file_(v1)", "other"]
+        links = [{"text": path, "url": self.url + path} for path in paths]
+        text = ("[One](/article/?id=1#top) <https://example.org/story-long/> "
+                "[File](https://example.org/file_(v1)) https://example.org/other")
+        result = clamp_output({"url": self.url, "content": text, "links": links}, None)
+        self.assertEqual([link["text"] for link in result["links"]], ["article?id=2", "story"])
+        cut = "[Title](https://example.org/story"
+        self.assertEqual(clamp_output({"content": cut, "links": links}, None)["links"], links)
+
+    def test_supplement_after_body_across_endpoints(self):
+        self.full["content"] = "Visible story [Read](/0)"
+        args = {"urls": [self.url], "max_links": 1}
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "web_extract", "arguments": args}}
+        response = self.client.post("/mcp", json=rpc).json()["result"]["content"][0]["text"]
+        self.assertLess(response.index("Visible story"), response.index("LINKS:"))
+        self.assertIn("Headline-01", response)
+        self.assertNotIn("Headline-00", response)
+        self.assertNotIn("Headline-02", response)
+        for endpoint, body in (("/extract", args), ("/v1/tools/call", rpc["params"]),
+                               ("/v1/chat/completions", {"model": "web_extract", "max_links": 1,
+                                                        "messages": [{"role": "user", "content": self.url}]})):
+            res = self.client.post(endpoint, json={**body, "stream": True})
+            self.assertIn("Headline-01", res.text)
+            self.assertNotIn("Headline-00", res.text)
+            self.assertNotIn("Headline-02", res.text)

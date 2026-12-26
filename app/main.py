@@ -176,7 +176,7 @@ class ExtractRequest(BaseModel):
     )
     max_links: int = Field(
         default=DEFAULT_LINKS, ge=0, le=MAX_LINKS, strict=True,
-        description="Maximum ranked links per URL. Set to 0 to omit links.",
+        description="Maximum supplementary links per URL. Set to 0 to omit the list. Inline links remain.",
     )
     stream: bool = Field(
         default=False,
@@ -427,8 +427,9 @@ async def extract(
                 timeout=req.timeout,
                 engine=req.engine,
                 # Preserve full results for the cache. Streaming bypasses it.
-                max_chars=req.max_chars if is_stream else None,
-                max_links=req.max_links if is_stream else MAX_LINKS,
+                max_chars=req.max_chars,
+                max_links=req.max_links,
+                defer_limits=not is_stream,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Extract failed for %s", url)

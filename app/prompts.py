@@ -14,7 +14,7 @@ DEFAULT_CITATION_GUIDELINES = (
     "Place periods before citation links: 'Shares fell 4%. [CNBC](url)'. "
     "List any remaining uncited sources under a 'Sources' heading at the bottom. "
     "Never duplicate a source that was already cited inline. "
-    "When a result includes LINKS, cite the specific article URL from LINKS. Never cite the homepage/index page fetched. To read an article, call web_extract again with that LINKS url."
+    "On index pages, use the article URLs in the text or supplementary LINKS. Fetch individual articles with {extract_name} before citing their contents."
 )
 
 DEFAULT_SEARCH_TOOL_DESCRIPTION = (
@@ -46,7 +46,7 @@ DEFAULT_EXTRACT_PARAMS = {
     "wait_for": "Optional CSS selector or delay in seconds to wait for before extracting (browser mode only).",
     "engine": "Extraction engine: 'trafilatura' (default) or 'readability' (Mozilla Readability.js, better for e-commerce and forums).",
     "timeout": "Maximum extraction timeout per URL in seconds (1 to 120).",
-    "max_links": "Maximum ranked links per URL (0 to 30, default 10). Set to 0 to omit links.",
+    "max_links": "Maximum supplementary links per URL (0 to 30, default 10). Set to 0 to omit the list. Inline links remain.",
     "max_chars": "{max_chars_requirement} maximum characters to return (applied per URL) (500 to {max_content_chars}). Truncates long pages to save context.",
     "formats": "Desired output format: ['markdown'] (default) or ['html'].",
 }

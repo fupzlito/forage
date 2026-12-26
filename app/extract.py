@@ -35,7 +35,7 @@ from markdownify import MarkdownConverter
 from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
-from .links import extract_page_links, is_navigation
+from .links import extract_page_links, is_navigation, supplementary_links
 from .solver import try_flaresolverr
 from .reddit import (
     arctic_shift_to_reddit_json,
@@ -61,16 +61,17 @@ def clamp_output(
     content = res.get("content") or ""
     raw = res.get("raw_content") or ""
     links = res.get("links") or []
-    if len(links) <= max_links and (not max_chars or max(len(content), len(raw)) <= max_chars):
+    if not links and (not max_chars or max(len(content), len(raw)) <= max_chars):
         return res
     out = res.copy()
     if max_chars and len(content) > max_chars:
         out["content"] = content[:max_chars] + f"\n\n[TRUNCATED at {max_chars:,} of {len(content):,} chars]"
     if max_chars and len(raw) > max_chars:
         out["raw_content"] = raw[:max_chars]
-    if len(links) > max_links:
-        if max_links:
-            out["links"] = links[:max_links]
+    if links:
+        extra = supplementary_links(links, out.get("content") or "", res.get("url", ""), max_links)
+        if extra:
+            out["links"] = extra
         else:
             out.pop("links")
     return out

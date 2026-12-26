@@ -1,6 +1,6 @@
 """In-page content links: ranked article links found in the fetched HTML.
 
-Document-wide lxml parse -> absolutize -> dedupe (keep longest anchor text)
+Document-wide lxml parse -> absolutize -> dedupe (prefer headings)
 -> courlan is_not_crawlable prefilter, check_url normalization (with a
 salvage path for file URLs on courlan's extension blacklist),
 is_navigation_page drop -> heuristic score (one _classify call covers
@@ -23,9 +23,9 @@ from urllib.parse import urljoin, urlparse, urlunparse
 from lxml import html as lxml_html
 
 try:
-    from courlan import check_url, is_navigation_page, is_not_crawlable
+    from courlan import check_url, is_navigation_page, is_not_crawlable, normalize_url
 except Exception:  # noqa: BLE001
-    check_url = is_navigation_page = is_not_crawlable = None  # type: ignore
+    check_url = is_navigation_page = is_not_crawlable = normalize_url = None  # type: ignore
 
 
 # --- Segment / extension vocab (one table, not seven ad-hoc regexes) -----
@@ -173,6 +173,66 @@ def is_navigation(tag: str, role: str) -> bool:
     return tag == "nav" or (role or "").strip().lower() in ("navigation", "search")
 
 
+def _anchor_text(anchor) -> tuple[int, str]:
+    """Prefer a card headline over longer captions for the same URL."""
+    def text(node):
+        return " ".join(" ".join(node.itertext()).split())
+
+    for heading in anchor.iter("h1", "h2", "h3", "h4", "h5", "h6"):
+        if label := text(heading):
+            return 3, label
+    if label := " ".join(anchor.get("aria-label", "").split()):
+        return 2, label
+    if label := text(anchor):
+        return 1, label
+    return 0, " ".join(" ".join(img.get("alt", "") for img in anchor.iter("img")).split())
+
+
+def _short_label(label: str) -> str:
+    if len(label) <= 200 or label[200].isspace():
+        return label[:200]
+    return label[:200].rpartition(" ")[0] or label[:200]
+
+
+# Match destinations, not link labels. A cut-off Markdown link is not usable.
+_DESTINATION = re.compile(
+    r'\]\(<?((?:[^\s()<>]|\([^()\s]*\))+)>?(?:\s+"[^"]*")?\)'
+    r'|<((?:https?:)?//[^\s<>]+)>'
+    r'|(?<![<(\w])(https?://[^\s<>"\']+)', re.I
+)
+
+
+def _link_key(url: str) -> str:
+    # Apply the same normalization as discovery (query order, tracking keys).
+    url = url.split("#", 1)[0]
+    if normalize_url:
+        url = normalize_url(url)
+    path, sep, query = url.partition("?")
+    return path.rstrip("/") + sep + query
+
+
+def supplementary_links(links: list[dict], content: str, base_url: str, limit: int) -> list[dict]:
+    """Keep ranked destinations missing from the visible part of this page."""
+    if not limit:
+        return []
+    seen = set()
+    for match in _DESTINATION.finditer(content):
+        target = match[1] or match[2] or match[3].rstrip(".,;!")
+        try:
+            seen.add(_link_key(urljoin(base_url, target)))
+        except ValueError:
+            continue  # Malformed links in page text cannot break extraction.
+    extra = []
+    for link in links:
+        key = _link_key(link["url"])
+        if key not in seen:
+            extra.append(link)
+            seen.add(key)
+            if len(extra) == limit:
+                break
+    return extra
+
+
 def extract_page_links(
     html: str, base_url: str, max_links: int = 10, min_score: int = 3, *, exclude_navigation: bool = False
 ) -> List[Dict[str, str]]:
@@ -187,7 +247,7 @@ def extract_page_links(
     except Exception:  # noqa: BLE001
         return []
 
-    seen: Dict[str, str] = {}
+    seen: Dict[str, tuple[int, str]] = {}
     for a in doc.iter("a"):
         if exclude_navigation and any(is_navigation(n.tag, n.get("role")) for n in a.iterancestors()):
             continue
@@ -223,14 +283,14 @@ def extract_page_links(
                 continue
         except Exception:  # noqa: BLE001
             pass
-        text = " ".join("".join(a.itertext()).split())
-        key = cu.rstrip("/")
+        priority, text = _anchor_text(a)
+        key = cu.rstrip("/") if "?" not in cu else cu
         prev = seen.get(key)
-        if prev is None or len(text) > len(prev):
-            seen[key] = text
+        if prev is None or (priority, len(text)) > (prev[0], len(prev[1])):
+            seen[key] = priority, text
 
     scored = sorted(
-        ((*_score(u, t), t, u) for u, t in seen.items()),
+        ((*_score(u, t), t, u) for u, (_, t) in seen.items()),
         key=lambda x: (-x[0], -len(x[2])),
     )
     # min_score is a preference, not a gate: on pages that are not
@@ -241,4 +301,4 @@ def extract_page_links(
     keep = [item for item in scored if item[0] >= min_score]
     if not keep:
         keep = [item for item in scored if item[1]]
-    return [{"text": t[:200], "url": u} for _, _, t, u in keep[:max_links]]
+    return [{"text": _short_label(t), "url": u} for _, _, t, u in keep[:max_links]]
