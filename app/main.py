@@ -271,6 +271,52 @@ async def root() -> dict:
     }
 
 
+# Cached Reddit probe: one cheap curl_cffi me.json every ~10 min, so cookie
+# expiry shows up as a state (ok/blocked) instead of as slowness.
+_reddit_probe_cache: Dict[str, Any] = {"status": "not_configured", "latency_ms": None, "at": 0.0}
+
+
+async def _reddit_health() -> Dict[str, Any]:
+    """Cached Reddit cookie health: ok | blocked | not_configured (+ latency)."""
+    import time
+
+    now = time.monotonic()
+    if now - _reddit_probe_cache.get("at", 0.0) < 600.0 and _reddit_probe_cache.get("status") != "not_configured":
+        return _reddit_probe_cache
+
+    # Cookies resolved into the reddit.com domain override at load time.
+    cookies: Dict[str, str] = {}
+    for override in getattr(config.extract, "domain_overrides", ()):
+        if getattr(override, "pattern", "").lower().rstrip("/") == "reddit.com":
+            cookies = dict(getattr(override, "cookies", {}) or {})
+            break
+    if not cookies:
+        _reddit_probe_cache.update({"status": "not_configured", "latency_ms": None, "at": now})
+        return _reddit_probe_cache
+
+    impersonate = getattr(config.extract, "reddit_impersonate", "chrome131") or "chrome131"
+    try:
+        from curl_cffi import requests as _cr  # noqa: PLC0415
+
+        def _probe() -> tuple:
+            r = _cr.get(
+                "https://www.reddit.com/api/v1/me.json",
+                impersonate=impersonate,
+                headers={"Accept": "application/json", "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())},
+                timeout=8,
+            )
+            return r.status_code
+
+        t0 = time.monotonic()
+        status = await asyncio.to_thread(_probe)
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        info = {"status": "ok" if status == 200 else "blocked", "latency_ms": latency_ms, "http_status": status, "at": now}
+    except Exception as exc:  # noqa: BLE001
+        info = {"status": "blocked", "latency_ms": None, "error": str(exc), "at": now}
+    _reddit_probe_cache.update(info)
+    return _reddit_probe_cache
+
+
 @app.get("/health")
 async def health() -> dict:
     """Liveness & readiness probe with SearXNG backend heartbeat."""
@@ -300,6 +346,7 @@ async def health() -> dict:
         "config_source": config.source_path,
         "browser_engine": config.browser.engine,
         "searxng": searxng_info,
+        "reddit": await _reddit_health(),
         "tools": {
             "search_name": config.tools.search_name,
             "extract_name": config.tools.extract_name,
