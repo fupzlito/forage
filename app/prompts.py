@@ -13,7 +13,8 @@ DEFAULT_CITATION_GUIDELINES = (
     "Never put prepositions inside brackets: '[per CNBC](url)' is WRONG. "
     "Place periods before citation links: 'Shares fell 4%. [CNBC](url)'. "
     "List any remaining uncited sources under a 'Sources' heading at the bottom. "
-    "Never duplicate a source that was already cited inline."
+    "Never duplicate a source that was already cited inline. "
+    "When a result includes LINKS, cite the specific article URL from LINKS. Never cite the homepage/index page fetched. To read an article, call web_extract again with that LINKS url."
 )
 
 DEFAULT_SEARCH_TOOL_DESCRIPTION = (

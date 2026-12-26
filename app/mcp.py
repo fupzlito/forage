@@ -566,6 +566,11 @@ async def execute_tool_call(
                     f"TITLE: {t}\n"
                     f"CITE AS: {cit}"
                 )
+                if r.get('links'):
+                    block += "\nLINKS (fetch the specific article URL, not this page):"
+                    for _lk in r['links']:
+                        _lt = str(_lk.get('text', '')).strip()
+                        block += f"\n- [{_lt}]({_lk.get('url', '')})"
                 if include_fav and r.get('favicon'):
                     block += f"\nFAVICON: {r['favicon']}"
                 block += f"\n\n{c}"
@@ -1182,6 +1187,10 @@ async def _stream_openai_chat_completions(
                         f"TITLE: {t}\n"
                         f"CITE AS: {cit}"
                     )
+                    if r.get('links'):
+                        block += "\nLINKS (fetch the specific article URL, not this page):"
+                        for _lk in r['links']:
+                            block += f"\n- [{str(_lk.get('text', '')).strip()}]({_lk.get('url', '')})"
                     if include_fav and r.get('favicon'):
                         block += f"\nFAVICON: {r['favicon']}"
                     block += f"\n\n{c}\n\n---\n\n"

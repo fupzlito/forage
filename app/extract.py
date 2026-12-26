@@ -1301,6 +1301,15 @@ async def extract_url(
             content = clean_reddit_markdown(content)
             raw_content = clean_reddit_markdown(raw_content)
 
+    # In-page content links: ranked article links found in the fetched HTML.
+    # Document-wide + scoring (see app/links.py); never raises.
+    try:
+        from .links import extract_page_links
+
+        page_links = extract_page_links(html, original_url) if isinstance(html, str) else []
+    except Exception:  # noqa: BLE001
+        page_links = []
+
     from .searxng import extract_domain, get_favicon_url, format_citation
 
     domain = extract_domain(original_url)
@@ -1320,6 +1329,8 @@ async def extract_url(
         "method": method,
         "extracted_at": extracted_at,
     }
+    if page_links:
+        result["links"] = page_links
     if include_fav and favicon:
         result["favicon"] = favicon
     if raw_content and raw_content != content:
