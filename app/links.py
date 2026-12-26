@@ -3,9 +3,9 @@
 Document-wide lxml parse -> absolutize -> dedupe (keep longest anchor text)
 -> courlan is_not_crawlable prefilter, check_url normalization (with a
 salvage path for file URLs on courlan's extension blacklist),
-is_navigation_page drop -> heuristic score (files rank below articles via
-_file_penalty; release paths get a bonus) -> prefer score >= 3 (fall back
-to the best available when nothing clears it), cap 15.
+is_navigation_page drop -> heuristic score (one _classify call covers
+segments/files/releases) -> prefer score >= 3 (fall back to the best
+file-like links when nothing clears it), cap 15.
 
 Measured (2026-12-26, live curl fetches): nypost.com -> 15 real articles
 (score 9, /2026/12/25/ paths); arstechnica.com -> 15 (score 6-8);
@@ -17,7 +17,7 @@ bare_extraction().body yields 0 anchors on all six test pages.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Dict, List, Tuple
 from urllib.parse import urljoin, urlparse, urlunparse
 
 from lxml import html as lxml_html
@@ -28,50 +28,27 @@ except Exception:  # noqa: BLE001
     check_url = is_navigation_page = is_not_crawlable = None  # type: ignore
 
 
+# --- Segment / extension vocab (one table, not seven ad-hoc regexes) -----
 # Article-like URL segments: date paths, /article/, /stories/, /YYYY/MM/,
 # /p/<id>, or a 6+ digit numeric id in the path.
 _DATE_SEG = re.compile(
     r"/\d{4}/\d{2}/\d{2}/|/\d{4}-\d{2}-\d{2}/|/article/|/stories/|/\d{4}/\d{2}/|/p/[0-9a-z]|/news/\d|\d{6,}"
 )
-# Navigation-ish segments.
+# Navigation-ish segments (nav for news, but /tag/ is a release-version
+# segment on GitHub -- handled via the release exemption in _classify).
 _NAV_SEG = re.compile(
     r"/(category|categories|tag|tags|author|about|contact|privacy|terms|login|signup|sign-in|advertise|jobs|careers|newsletter|podcast|videos?|sitemap|feed|rss|topics?)(/|$)",
     re.IGNORECASE,
 )
 # Sponsored / partner content: penalise so real articles rank above ads.
 _SPONSORED_SEG = re.compile(r"/(sponsored|partner-content|advertise)(/|$)", re.IGNORECASE)
-# Download / file assets: payloads, not readable pages, so they rank below
-# article/text/heading links (the NPR player case: a wall of episode .mp3
-# links crowded out every real article). Tiered, because some files are
-# exactly what a reader came for: documents and release artifacts only dip
-# mildly, while media/images/fonts/data sink hard. Matched on the path so
-# versioned dirs like /v1.2/ are untouched; markup extensions (.html/.php/
-# .aspx) are deliberately absent -- those ARE readable pages.
-# Heavily penalised: not readable as text by a model or a link reader.
-_MEDIA_EXT = re.compile(
-    r"\.(mp3|m4a|m4b|wav|ogg|oga|flac|aac|opus|aiff?a|m3u8?|pls|ram|asx"
-    r"|mp4|webm|mkv|mov|avi|wmv|flv|mpg|mpeg|m4v|ogv"
-    r"|png|jpe?g|gif|webp|avif|bmp|tiff?|ico|icns|heic|heif|raw|cr2|nef|psd|ai|eps|svgz?"
-    r"|woff2?|ttf|otf|eot|css|js|mjs|json|jsonld|xml|ics|kml|kmz|gpx|sh|bat|py|plist"
-    r")$",
-    re.IGNORECASE,
-)
-# Mildly penalised: documents and release artifacts -- often the point of the
-# page (PDF whitepapers, GitHub release tarballs/.zip/.dmg/.exe).
-_DOC_EXT = re.compile(
-    r"\.(?:pdf|epub|mobi|azw3|djvu|cbr|cbz|xps|fb2"
-    r"|docx?|xlsx?|pptx?|csv|tsv|rtf|odt|ods|odp|key|pages|numbers"
-    r"|zip|tar|gz|tgz|bz2|xz|zst|rar|7z|iso|img|dmg|pkg|apk|deb|rpm|exe|msi|jar)"
-    r"(?:\.(?:zip|tar|gz|tgz|bz2|xz|zst))?$",
-    re.IGNORECASE,
-)
 # Download-flavoured path segments: /download/, /files/, /stream/, /player/...
 _DOWNLOAD_SEG = re.compile(
     r"/(downloads?|dl|files?|assets?|stream|streaming|player|listen)(/|$)",
     re.IGNORECASE,
 )
-# A release area is content people actually want (GitHub release pages host
-# their assets under /releases/download/, which _DOWNLOAD_SEG would hit).
+# Release areas are content people actually want (GitHub hosts assets under
+# /releases/download/, which _DOWNLOAD_SEG would hit).
 _RELEASE_SEG = re.compile(r"/releases?(/|$)", re.IGNORECASE)
 # Short imperative anchors that name an action, not a story.
 _DOWNLOAD_ANCHOR = re.compile(
@@ -82,29 +59,66 @@ _DOWNLOAD_ANCHOR = re.compile(
 _FILE_QUERY = re.compile(r"[?&](mp3|ogg|download|attachment|file_name|format=(mp3|pdf|zip))\b", re.IGNORECASE)
 _SENTENCE_ANCHOR = re.compile(r"[A-Z].*[a-z] \w+ [a-z]")
 
+# File-extension tiers, matched on the path. Tiered because some files are
+# exactly what a reader came for: documents and release artifacts only dip
+# mildly, while media/images/fonts/data sink hard. Markup extensions
+# (.html/.php/.aspx) are deliberately absent -- those ARE readable pages.
+_FILE_TIERS: Tuple[re.Pattern, int] = (
+    # Heavily penalised: not readable as text by a model or a link reader.
+    (re.compile(
+        r"\.(mp3|m4a|m4b|wav|ogg|oga|flac|aac|opus|aiff?a|m3u8?|pls|ram|asx"
+        r"|mp4|webm|mkv|mov|avi|wmv|flv|mpg|mpeg|m4v|ogv"
+        r"|png|jpe?g|gif|webp|avif|bmp|tiff?|ico|icns|heic|heif|raw|cr2|nef|psd|ai|eps|svgz?"
+        r"|woff2?|ttf|otf|eot|css|js|mjs|json|jsonld|xml|ics|kml|kmz|gpx|sh|bat|py|plist)"
+        r"$", re.IGNORECASE,
+    ), -6),
+    # Mildly penalised: documents and release artifacts.
+    (re.compile(
+        r"\.(?:pdf|epub|mobi|azw3|djvu|cbr|cbz|xps|fb2"
+        r"|docx?|xlsx?|pptx?|csv|tsv|rtf|odt|ods|odp|key|pages|numbers"
+        r"|zip|tar|gz|tgz|bz2|xz|zst|rar|7z|iso|img|dmg|pkg|apk|deb|rpm|exe|msi|jar)"
+        r"(?:\.(?:zip|tar|gz|tgz|bz2|xz|zst))?$", re.IGNORECASE,
+    ), -1),
+)
 
-def _file_penalty(url: str, text: str) -> int:
-    """Non-positive score adjustment for files vs. readable pages."""
-    s = 0
+
+def _classify(url: str, text: str) -> Tuple[int, bool]:
+    """One pass over URL segments + extensions.
+
+    Returns (penalty, is_file_like): the penalty is folded into _score,
+    is_file_like drives the file-only fallback when nothing clears the
+    threshold. A single function, so the extension tiers, release
+    exemption and nav/download segments can't drift apart."""
     path = urlparse(url).path or ""
-    if _MEDIA_EXT.search(path):
-        s -= 6
-    elif _DOC_EXT.search(path):
-        s -= 1
-    elif _FILE_QUERY.search(url):
-        s -= 5
-    if _RELEASE_SEG.search(path):
-        # A release area is the content: assets, notes and all. No download
-        # penalty, and "Download the DMG"-style asset labels are honest.
-        s += 3
+    penalty = 0
+    release = bool(_RELEASE_SEG.search(path))
+    file_like = bool(
+        _DOWNLOAD_SEG.search(path) or release
+        or _FILE_QUERY.search(url)
+        or any(p.search(path) for p, _ in _FILE_TIERS)
+    )
+    matched = False
+    for pattern, delta in _FILE_TIERS:
+        if pattern.search(path):
+            penalty += delta
+            matched = True
+            break
+    if not matched and _FILE_QUERY.search(url):
+        penalty -= 5
+    if release:
+        penalty += 3
     else:
         if _DOWNLOAD_SEG.search(path):
-            s -= 4
+            penalty -= 4
         t = text.strip()
         # Only short anchors: a real headline starting with "Watch" keeps its score.
         if len(t) < 40 and _DOWNLOAD_ANCHOR.match(t):
-            s -= 4
-    return s
+            penalty -= 4
+    if _NAV_SEG.search(path) and not release:
+        penalty -= 4
+    if _SPONSORED_SEG.search(path):
+        penalty -= 4
+    return penalty, file_like
 
 
 def _score(url: str, text: str) -> int:
@@ -120,13 +134,7 @@ def _score(url: str, text: str) -> int:
         s -= 3
     if _DATE_SEG.search(url):
         s += 3
-    # /tag/ is nav for news sites but a release-version segment on GitHub
-    # (/releases/tag/v1.2.0), so skip the nav penalty for release paths.
-    if _NAV_SEG.search(url) and not _RELEASE_SEG.search(urlparse(url).path or ""):
-        s -= 4
-    if _SPONSORED_SEG.search(url):
-        s -= 4
-    s += _file_penalty(url, text)
+    s += _classify(url, t)[0]
     if len([p for p in urlparse(url).path.split("/") if p]) >= 2:
         s += 1
     if t.endswith((".", "?", "!")):
@@ -136,24 +144,12 @@ def _score(url: str, text: str) -> int:
     return s
 
 
-def _is_file_like(url: str, text: str) -> bool:
-    """True when a URL is a file or lives in a release/download area."""
-    path = urlparse(url).path or ""
-    return bool(
-        _MEDIA_EXT.search(path)
-        or _DOC_EXT.search(path)
-        or _RELEASE_SEG.search(path)
-        or _DOWNLOAD_SEG.search(path)
-        or _FILE_QUERY.search(url)
-    )
-
-
 def _salvage_url(url: str) -> str:
     """Minimal normalisation for file URLs courlan's check_url() drops.
 
     check_url() keeps a hard extension blacklist (.pdf/.zip/.dmg -> None),
     but for link surfacing a file is not uncrawlable junk -- ranking is our
-    job (see _file_penalty). Returns "" for anything implausible."""
+    job (see _classify). Returns "" for anything implausible."""
     try:
         parts = urlparse(url)
         if parts.scheme.lower() not in ("http", "https"):
@@ -231,5 +227,5 @@ def extract_page_links(
     # links available -- never to nav/marketing junk, which stays dropped.
     keep = [item for item in scored if item[0] >= min_score]
     if not keep:
-        keep = [item for item in scored if _is_file_like(item[2], item[1])]
+        keep = [item for item in scored if _classify(item[2], item[1])[1]]
     return [{"text": t, "url": u} for _, t, u in keep[:max_links]]
