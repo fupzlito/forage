@@ -89,7 +89,8 @@ Forage handles search engine reliability on multiple levels:
 | `max_document_bytes` | `150000000` | Max bytes for document downloads (PDF/DOCX/XLSX/PPTX/RTF). Documents larger than this are skipped (falls through to the hybrid flow). 150 MB default. |
 | `max_response_bytes` | `50000000` | Max bytes for static HTML responses. Responses larger than this are skipped (falls through to the browser flow). 50 MB default. |
 | `reddit_impersonate` | `chrome131` | curl_cffi impersonation for Tier 1 .json. Reddit edge-fingerprints TLS; httpx + ForageBot UA returns 403 on every route. Env: `FORAGE_REDDIT_IMPERSONATE`. |
-| `reddit_arctic_shift` | `true` | Tier 1.5: Arctic Shift archive API (arctic-shift.photon-reddit.com) for thread comments. Used when Tier 1 (.json) is logged-out-blocked (the default since Reddit's May 2026 shutdown) and no mirror served the thread. No auth, no cookies; near-real-time archive. Set `false` to disable. Env: `FORAGE_REDDIT_ARCTIC_SHIFT`. |
+| `reddit_browser_fallback` | `true` | When disabled, stop after JSON and optional archive attempts. This also skips static HTML, solvers and forced renders for Reddit. |
+| `reddit_arctic_shift` | `true` | Tier 1.5: Arctic Shift archive API (arctic-shift.photon-reddit.com) for thread comments. Used when Tier 1 (.json) is logged-out-blocked (the default since Reddit's May 2026 shutdown). No auth, no cookies; near-real-time archive. Set `false` to disable. Env: `FORAGE_REDDIT_ARCTIC_SHIFT`. |
 | `domain_overrides` | `{}` | Per-pattern extraction overrides. The YAML key is a pattern (www-insensitive, case-insensitive): `x.com` matches the host or any subdomain; `.x.com` is the same with an explicit leading dot; `amazon.*` is a wildcard on a host label (fnmatch) that matches the host and any subdomain suffix; `reddit.com/r/` requires an exact host plus a path prefix. Supported keys per override: `force_render` (bool), `full_text` (bool), `engine` (str: `trafilatura` or `readability`), `wait_for` (str), `url_rewrite` (str, format `host[/path]`), `scroll` (bool), `timeout` (int 1-120), `network_idle_timeout` (int 0-60), `challenge_timeout` (int 0-120), `headers` (map of custom request headers), `cookies` (map of custom session cookies). Request-level `force_render`/`wait_for`/`timeout`/`engine` are absolute and override the domain override. |
 
 Example: pass authenticated cookies to Reddit for high-throughput sub-second `.json` pulls, and keep the Amazon buybox via `readability`:
@@ -119,7 +120,6 @@ extract:
                                                              Tier 1: .json API (sub-second, structured markdown;
                                                                     logged-out-blocked since May 2026)
                                                              Tier 1.5: Arctic Shift archive (thread comments, no auth)
-                                                             Tier 2: Redlib / SafeReddit mirror
                                                              Tier 3: Browser + Readability (full comment tree)
 3. Domain override force_render | request force_render    → browser
 4. Static fetch (httpx)
@@ -129,9 +129,7 @@ extract:
 8. Otherwise                                              → deliver static result
 ```
 
-**Reddit note:** Tier 1 (`reddit.com/.json`) is only consistently efficient with a logged-in session (the `reddit_session` / `token_v2` cookies in the `domain_overrides` example above, or the `FORAGE_REDDIT_SESSION` / `FORAGE_REDDIT_TOKEN_V2` env vars). Since Reddit's May 2026 shutdown, logged-out `.json` requests return 403 or a "Prove your humanity" challenge page; the call then falls to Tier 1.5 (Arctic Shift archive, for thread comments, on by default), Tier 2 (Redlib mirror), and/or Tier 3 (stealth browser + Readability). That graceful degradation is intended; for sub-second thread pulls, set the session cookie.
-
-**Reddit search limitation:** Reddit's search pages (`/search`, `/r/<sub>/search`) are fully blocked for logged-out requests since May 2026 (JSON 403, HTML challenge, and the browser receives a "blocked by network security" page). Forage detects this block and returns a clear error directing the agent to use `web_search` with `site:reddit.com` to find posts, then extract individual thread URLs. To restore direct search extraction, configure a Reddit session cookie (Tier 1) or a tier 2 mirror.
+**Reddit routing** uses configured cookies for JSON requests to www and then old.reddit.com. Subreddit `hot` listings use the default JSON feed. Other sorts and the HTML fallback retain the requested route. Global and subreddit searches skip JSON. For blocked search pages, use `web_search` with `site:reddit.com` and extract the individual thread URLs.
 
 ## `browser`
 
@@ -226,6 +224,7 @@ Environment variables provide the highest precedence in configuration resolution
 | `FORAGE_EXTRACT_MAX_DOCUMENT_SIZE` | `extract.max_document_bytes` | Max size for document downloads in MB (default `150` = 150 MB). Documents larger than this are skipped. |
 | `FORAGE_EXTRACT_MAX_WEBPAGE_SIZE` | `extract.max_response_bytes` | Max size for static HTML responses in MB (default `50` = 50 MB). Responses larger than this are skipped. |
 | `FORAGE_REDDIT_IMPERSONATE` | `extract.reddit_impersonate` | curl_cffi impersonation for Tier 1 .json. Default `chrome131`. |
+| `FORAGE_REDDIT_BROWSER_FALLBACK` | `extract.reddit_browser_fallback` | Allow HTML fallback after Reddit JSON and archive misses. |
 | `FORAGE_REDDIT_ARCTIC_SHIFT` | `extract.reddit_arctic_shift` | Tier 1.5 Arctic Shift archive API for thread comments (`true`/`false`). Default `true`. |
 | `FORAGE_EXTRACT_ALLOW_PRIVATE_IPS` | `extract.allow_private_ips` | Allow extraction of URLs resolving to private, loopback, or link-local IPs (`true`/`false`). Default `false` blocks all private/reserved addresses. |
 | `FORAGE_SEARCH_NAME` | `tools.search_name` | Custom tool name exposed to LLMs for web search (default `web_search`). |

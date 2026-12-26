@@ -309,15 +309,7 @@ def clean_reddit_markdown(text: str) -> str:
 
 
 def normalize_reddit_url(url: str) -> str:
-    """Normalize Reddit URLs (old.reddit, sh.reddit, new.reddit, direct .json endpoints)
-    to canonical https://www.reddit.com/... web URLs.
-
-    Route allowlist (verified 2026-12-26, cookies attached): only /top and the
-    bare /r/<sub>.json survive on .json endpoints; /hot, /new and /rising all
-    return 403 "network security" for everyone, browser or not. The HTML
-    variants of these routes render fine, so the rewrite is applied only when
-    the URL already ends in .json.
-    """
+    """Canonicalize the host and strip JSON suffixes without changing the requested sort."""
     if not url:
         return url
     try:
@@ -326,8 +318,6 @@ def normalize_reddit_url(url: str) -> str:
         if host in ("reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com", "sh.reddit.com", "safereddit.com"):
             path = parsed.path or "/"
             if path.endswith(".json"):
-                # Dead listing sorts: rewrite to /top, the one surviving sort.
-                path = re.sub(r"/(?:hot|new|rising)(?=\.json$|/)", "/top", path)
                 path = path[:-5]
             canonical = f"https://www.reddit.com{path}"
             if parsed.query:

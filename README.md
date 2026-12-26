@@ -37,9 +37,9 @@ Everything built on top of commit `93920b3` has been vibecoded to transform Fora
   - `POST /extract` with `stream: true` or `Accept: text/event-stream` progressively streams extracted URLs as Server-Sent Events as soon as each finishes.
   - `POST /v1/chat/completions` with `stream: true` progressively streams tool execution chunks directly to OpenAI clients and OpenWebUI.
 - 🎯 **Advanced Multi-Tier Reddit Extraction Engine**:
-  - **Tier 1 (`reddit+json`)**: High-throughput direct JSON API with Akamai-compliant `Sec-Fetch-*` navigation headers, intra-call rate throttling (0.75s), and rate-limit cooldown. Extracts full threads or multi-post feeds in **<1s** with ~0% CPU/RAM. Note: logged-out `.json` is blocked by Reddit since May 2026; Tier 1 needs a session cookie (`FORAGE_REDDIT_SESSION`).
+  - **Tier 1 (`reddit+json`)** uses configured cookies with curl_cffi on www and then old.reddit.com. Subreddit `hot` uses the default JSON feed. Search skips JSON.
   - **Tier 1.5 (`reddit+arctic`)**: Arctic Shift archive API (arctic-shift.photon-reddit.com) for thread comments. No auth, no cookies, near-real-time archive; the default fallback when Tier 1 is blocked. On by default (`reddit_arctic_shift: true`).
-  - **Tier 2 (`reddit+mirror`)**: Redlib / SafeReddit mirror failover with 4.0s fast timeout and instant 404 detection.
+  - Set `FORAGE_REDDIT_BROWSER_FALLBACK=false` to stop after JSON and archive attempts, even with forced rendering.
   - **Tier 3 (`browser+readability`)**: Scrapling browser fallback with semantic `<h1>` titles, `<p>Posted by u/...` author tags, dynamic comment depth hierarchy (`h3`-`h6`), multi-post feed card wrappers, and websocket `networkidle` bypass.
   - **Deep Markdown Cleanup**: Aggressively strips Reddit navigation bars, chat buttons, repost nudges, sort pills, avatar embeds, and UI noise.
 - 🏎️ **Dynamic Pre-Truncation Extract Caching**:

@@ -754,24 +754,15 @@ async def _try_reddit_extract(
     Tier 1b (.json via curl_cffi, old.reddit.com) -> None (caller: Tier 1.5
     Arctic Shift, then Tier 3 browser).
 
-    Route allowlist verified 2026-12-26 (cookies attached): only /top and
-    the bare /r/<sub>.json survive on .json endpoints; /hot, /new, /rising
-    and every /search form return 403 "network security" for everyone,
-    browser or not. normalize_reddit_url() rewrites the dead sorts to /top;
-    search URLs are never attempted here -- use web_search site:reddit.com.
+    Keep the HTML destination intact when choosing the JSON endpoint.
     """
     parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if host not in ("reddit.com", "www.reddit.com", "old.reddit.com"):
+    if parsed.hostname not in ("reddit.com", "www.reddit.com", "old.reddit.com"):
         return None
-    path = parsed.path or ""
-    # Support subreddit listings (/r/...), comments threads, user pages (/user/)
-    if not (
-        path.startswith("/r/")
-        or path.startswith("/user/")
-        or path.startswith("/u/")
-        or "/comments/" in path
-    ):
+    path = parsed.path.rstrip("/").removesuffix(".json").rstrip("/")
+    if re.fullmatch(r"/r/[^/]+/search", path, re.I):
+        return None
+    if not (path.startswith(("/r/", "/user/", "/u/", "/comments/")) or path == "/top"):
         return None
 
     # --- Tier 1 / Tier 1b: Official Reddit .json via curl_cffi impersonation ---
@@ -781,9 +772,9 @@ async def _try_reddit_extract(
     # still 403s on /top, so Tier 1 requires cookies; with no cookies the
     # browser tier (Tier 3) is the better path anyway.
     if not _is_reddit_json_on_cooldown() and cookies:
-        clean_path = path.rstrip("/")
-        if not clean_path.endswith(".json"):
-            clean_path += ".json"
+        # Only the subreddit listing uses the default feed for hot.
+        listing = re.fullmatch(r"(/r/[^/]+)/hot", path, re.I)
+        clean_path = (listing[1] if listing else path) + ".json"
         if "/comments/" in clean_path:
             json_path = f"{clean_path}?raw_json=1&limit=100&depth=20"
         elif parsed.query:
@@ -954,7 +945,8 @@ async def extract_url(
     # Extract engine: request-level is absolute; then the domain override;
     # then Reddit default ("readability", required for custom <shreddit-comment> components);
     # then the global default ("trafilatura").
-    is_reddit = "reddit.com" in url.lower() or "old.reddit.com" in url.lower()
+    hostname = urlparse(url).hostname or ""
+    is_reddit = hostname == "reddit.com" or hostname.endswith(".reddit.com")
     effective_engine = (
         engine
         or (override.engine if override is not None else None)
@@ -1010,22 +1002,21 @@ async def extract_url(
     # Tier 1.5: Arctic Shift archive for thread comments. Only reached when
     # Tier 1/1b did not serve the thread (Reddit .json is logged-out-blocked
     # since May 2026). Skipped for non-thread URLs (feeds, user pages).
-    arctic_result = await _try_arctic_shift_extract(config, url, effective_timeout)
+    arctic_result = await _try_arctic_shift_extract(config, url, effective_timeout) if is_reddit else None
     if arctic_result is not None:
         arctic_result["url"] = original_url
         arctic_result["citation"] = f"[Source: {arctic_result['title']}]({original_url})"
         return _collapse_raw_content(arctic_result)
+
+    # Stop before the hybrid path, which can escalate static failures to a browser.
+    if is_reddit and not config.extract.reddit_browser_fallback:
+        return {"url": original_url, "error": "Reddit extraction failed and browser fallback is disabled."}
 
     # The extract engine (trafilatura vs readability) applies ONLY to browser
     # renders. It must NOT force the browser: pages that extract fine with
     # plain HTTP + trafilatura stay on the static path. The browser is only
     # used when an override/request demands it or the hybrid check needs it.
     want_browser = effective_force_render or bool(effective_wait_for)
-    if is_reddit and not config.extract.reddit_browser_fallback:
-        # Tier 3 disabled: Tier 1/1.5 missed and the operator does not want a
-        # browser render for this Reddit URL. Fall through to the generic flow.
-        want_browser = False
-
     html: Optional[Union[str, Dict[str, str]]] = None
     status = 0
     content_type = ""
@@ -1190,7 +1181,7 @@ async def extract_url(
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Browser render failed for %s: %s", url, exc)
 
-    if isinstance(html, str) and ("reddit.com" in original_url.lower() or "old.reddit.com" in original_url.lower()):
+    if isinstance(html, str) and is_reddit:
         html = strip_reddit_ads_from_html(html)
 
     content, raw_content = _to_output(
@@ -1212,7 +1203,7 @@ async def extract_url(
     # the generic challenge/solver path so we return a clear message instead
     # of the block page text (and skip the wasteful solver retry, which also
     # cannot get past a hard network block).
-    if "reddit.com" in original_url.lower():
+    if is_reddit:
         low_content = content.lower()
         if "blocked by network security" in low_content or "whoa there, pardner" in low_content:
             logger.warning("%s -> Reddit network-security block page detected", url)
@@ -1238,7 +1229,7 @@ async def extract_url(
         )
         solver_attempted = True
         if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
-            html = strip_reddit_ads_from_html(solved) if "reddit.com" in original_url.lower() else solved
+            html = strip_reddit_ads_from_html(solved) if is_reddit else solved
             title = _extract_title(html)
             method = "flaresolverr"
             # Solver returns raw full-page DOM; reset the stale readability
@@ -1278,7 +1269,7 @@ async def extract_url(
                 # _to_output falls through to the trafilatura path instead of
                 # markdownifying the entire page shell.
                 readability_rendered = False
-                html = strip_reddit_ads_from_html(solver_html) if "reddit.com" in original_url.lower() else solver_html
+                html = strip_reddit_ads_from_html(solver_html) if is_reddit else solver_html
                 method = "browser+solver"
                 title = _extract_title(html)
                 content, raw_content = _to_output(
@@ -1303,7 +1294,7 @@ async def extract_url(
     if readability_rendered and method == "browser":
         method = "browser+readability"
 
-    if "reddit.com" in original_url.lower():
+    if is_reddit:
         parsed_orig = urlparse(original_url)
         path_orig = parsed_orig.path or ""
         sub_name = f"r/{path_orig.split('/')[2]}" if path_orig.startswith("/r/") and len(path_orig.split("/")) > 2 else "Reddit Community"

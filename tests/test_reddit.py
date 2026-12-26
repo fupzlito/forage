@@ -339,9 +339,13 @@ class TestRedditJSON(unittest.TestCase):
             async def _fake_throttle(*a, **k):
                 pass
 
-            _ex._reddit_json_request = _fake_request
-            _ex._throttle_reddit_request = _fake_throttle
-            _ex._is_reddit_json_on_cooldown = lambda: False
+            from unittest.mock import patch
+            for name, fake in (
+                ("_reddit_json_request", _fake_request),
+                ("_throttle_reddit_request", _fake_throttle),
+                ("_is_reddit_json_on_cooldown", lambda: False),
+            ):
+                self.enterContext(patch.object(_ex, name, fake))
 
             res = await _ex._try_reddit_extract(
                 cfg, "https://www.reddit.com/r/locallama/top/?t=week", timeout=10,
