@@ -34,12 +34,10 @@ services:
       retries: 3
       start_period: 10s
 
-  # External CDP browser (opt-in, engine: cdp). Persistent profile in /config,
-  # 9222 reachable only on the shared docker network; 3001 loopback-only for
-  # interactive login. Remove the 3001 mapping once cookies are set.
-  #   docker compose up -d chromium   # then: docker compose up -d forage
-  #   # with FORAGE_BROWSER_ENGINE=cdp + FORAGE_BROWSER_CDP_URL=http://chromium:9222
+  # Optional remote browser. Start with docker compose up -d chromium.
+  # Forage injects domain cookies into isolated contexts. Keep CDP internal.
   chromium:
+    profiles: ["cdp"]
     image: lscr.io/linuxserver/chromium:latest
     container_name: chromium
     restart: unless-stopped
@@ -48,13 +46,7 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=America/New_York
-      - CUSTOM_USER=you
-      - PASSWORD=<strong-password>
       - CHROME_CLI=--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*
-    volumes:
-      - ./chromium-config:/config
-    ports:
-      - "127.0.0.1:3001:3001"   # HTTPS GUI, loopback only (remove after login)
     networks:
       - searxng_default
 

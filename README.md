@@ -166,24 +166,20 @@ docker compose up -d
 
 ### External CDP Browser (optional, `engine: cdp`)
 
-The shipped `docker-compose.yml` includes a `chromium` service (`lscr.io/linuxserver/chromium`) for a persistent, logged-in browser reachable by Forage over CDP on the shared docker network. No local browser is launched inside the Forage container — `min_idle`/`max_instances` become client-side concurrency caps, and the static path keeps working with no browser at all.
+The optional `chromium` service runs separately from Forage. Start it with
+`docker compose up -d chromium` (or enable the `cdp` Compose profile).
+Set these variables on the Forage service and recreate it after Chromium is ready.
 
-1. Start the browser (it is not started by `docker compose up -d` alone):
-
-```bash
-docker compose up -d chromium
+```yaml
+environment:
+  - FORAGE_BROWSER_ENGINE=cdp
+  - FORAGE_BROWSER_CDP_URL=http://chromium:9222
 ```
 
-2. Open `https://localhost:3001` (loopback only; the HTTPS GUI includes a terminal with passwordless sudo), log into Reddit/other sites, and let cookies persist in the `./chromium-config` volume. Remove the `127.0.0.1:3001:3001` mapping once cookies are set.
-
-3. Point Forage at it:
-
-```bash
-# in docker-compose.yml environment (or your config.yaml browser section):
-#   - FORAGE_BROWSER_ENGINE=cdp
-#   - FORAGE_BROWSER_CDP_URL=http://chromium:9222
-#   (or: browser: {engine: cdp, cdp_url: "http://chromium:9222"})
-```
+Each extraction opens an isolated context and closes it when done. GUI logins
+are not inherited. Configure cookies in `extract.domain_overrides` or use
+`FORAGE_REDDIT_SESSION` and `FORAGE_REDDIT_TOKEN_V2`. Keep the debugging
+endpoint on a trusted network and do not publish it to the host.
 
 The `chromium` service sets `CHROME_CLI=--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*`; 9222 stays on the docker network only. Verify from the forage container before relying on it: `curl -s http://chromium:9222/json/version` should return a `webSocketDebuggerUrl`. `obscura` is a backwards-compatible alias for `cdp`.
 
