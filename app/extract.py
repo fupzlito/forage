@@ -743,6 +743,58 @@ async def _try_arctic_shift_extract(
         return None
 
 
+def _reddit_json_path(parsed) -> Optional[str]:
+    """Decide the .json endpoint to attempt for a Reddit URL.
+
+    Complete path-structure matching (not substring substitution), so
+    `/r/new/`, `/r/hot/`, usernames and thread slugs are unambiguous:
+
+    - ``/r/<sub>``            -> ``/r/<sub>.json`` (default listing)
+    - ``/r/<sub>/hot``        -> ``/r/<sub>.json`` (default listing is closer
+      than /top; hot itself was measured dead)
+    - ``/r/<sub>/new``        -> ``/r/<sub>/new.json``
+    - ``/r/<sub>/rising``     -> ``/r/<sub>/rising.json``
+    - ``/r/<sub>/top``        -> ``/r/<sub>/top.json`` (preserve ?t=week etc.)
+    - ``/r/<sub>/search``     -> ``None`` (skip JSON; use web_search site:reddit.com)
+    - ``/search``             -> ``None``
+    - ``/top`` (global)       -> ``/top.json`` (preserve sort; HTML fallback)
+    - ``/r/<sub>/comments/<id>`` -> unchanged (raw_json params added by caller)
+    - ``/user/<name>``, ``/u/<name>`` -> unchanged
+
+    Returns the path + query string to request, or None to skip JSON.
+    """
+    raw = (parsed.path or "").rstrip("/")
+    if raw.endswith(".json"):
+        raw = raw[:-5]
+    segs = [s for s in raw.split("/") if s]
+    if not segs:
+        return None
+    # Thread permalinks: /r/<sub>/comments/<id> or /comments/<id> -- unchanged.
+    if "comments" in segs:
+        return raw + ".json"
+    if segs[0] == "r" and len(segs) >= 2:
+        sub = segs[1]
+        rest = segs[2:]
+        if not rest:
+            return f"/r/{sub}.json"
+        sort = rest[0].lower()
+        if sort == "hot":
+            return f"/r/{sub}.json"
+        if sort in ("new", "rising", "top"):
+            return f"/r/{sub}/{sort}.json"
+        if sort == "search":
+            return None
+        # /r/<sub>/comments/... handled above; unknown suffix -> default listing.
+        return f"/r/{sub}.json"
+    if segs[0] == "search":
+        return None
+    if segs[0] == "top":
+        return "/top.json"
+    if segs[0] in ("user", "u"):
+        return raw + ".json"
+    return None
+
+
 async def _try_reddit_extract(
     config: ForageConfig,
     url: str,
@@ -754,11 +806,11 @@ async def _try_reddit_extract(
     Tier 1b (.json via curl_cffi, old.reddit.com) -> None (caller: Tier 1.5
     Arctic Shift, then Tier 3 browser).
 
-    Route allowlist verified 2026-12-26 (cookies attached): only /top and
-    the bare /r/<sub>.json survive on .json endpoints; /hot, /new, /rising
-    and every /search form return 403 "network security" for everyone,
-    browser or not. normalize_reddit_url() rewrites the dead sorts to /top;
-    search URLs are never attempted here -- use web_search site:reddit.com.
+    Route semantics are decided by _reddit_json_path(): /hot maps to the
+    default listing (closer than /top), /new and /rising keep their sort,
+    /top preserves ?t=..., and search URLs are never attempted here -- use
+    web_search site:reddit.com. The browser fallback receives the original
+    intended destination because normalization only canonicalizes the host.
     """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
@@ -780,16 +832,14 @@ async def _try_reddit_extract(
     # impersonation returns 200 with the full comment tree. cookies=None
     # still 403s on /top, so Tier 1 requires cookies; with no cookies the
     # browser tier (Tier 3) is the better path anyway.
-    if not _is_reddit_json_on_cooldown() and cookies:
-        clean_path = path.rstrip("/")
-        if not clean_path.endswith(".json"):
-            clean_path += ".json"
-        if "/comments/" in clean_path:
-            json_path = f"{clean_path}?raw_json=1&limit=100&depth=20"
+    json_base = _reddit_json_path(parsed)
+    if json_base is not None and not _is_reddit_json_on_cooldown() and cookies:
+        if "/comments/" in json_base:
+            json_path = f"{json_base}?raw_json=1&limit=100&depth=20"
         elif parsed.query:
-            json_path = f"{clean_path}?{parsed.query}&raw_json=1"
+            json_path = f"{json_base}?{parsed.query}&raw_json=1"
         else:
-            json_path = f"{clean_path}?raw_json=1"
+            json_path = f"{json_base}?raw_json=1"
 
         # Prefer www; old.reddit serves the same payload and may sit behind
         # a different edge rule. Fall through to the other host only when
@@ -954,7 +1004,10 @@ async def extract_url(
     # Extract engine: request-level is absolute; then the domain override;
     # then Reddit default ("readability", required for custom <shreddit-comment> components);
     # then the global default ("trafilatura").
-    is_reddit = "reddit.com" in url.lower() or "old.reddit.com" in url.lower()
+    is_reddit = (urlparse(url).hostname or "").lower() in (
+        "reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com",
+        "sh.reddit.com", "safereddit.com",
+    )
     effective_engine = (
         engine
         or (override.engine if override is not None else None)
@@ -1020,11 +1073,15 @@ async def extract_url(
     # renders. It must NOT force the browser: pages that extract fine with
     # plain HTTP + trafilatura stay on the static path. The browser is only
     # used when an override/request demands it or the hybrid check needs it.
-    want_browser = effective_force_render or bool(effective_wait_for)
     if is_reddit and not config.extract.reddit_browser_fallback:
-        # Tier 3 disabled: Tier 1/1.5 missed and the operator does not want a
-        # browser render for this Reddit URL. Fall through to the generic flow.
-        want_browser = False
+        # Tier 1/1.5 missed and the operator does not want a browser render
+        # for this Reddit URL. Simple contract: JSON + Arctic Shift only --
+        # no static fallback, no solver, no browser.
+        return {
+            "url": original_url,
+            "error": "Reddit extraction failed and browser fallback is disabled.",
+        }
+    want_browser = effective_force_render or bool(effective_wait_for)
 
     html: Optional[Union[str, Dict[str, str]]] = None
     status = 0
