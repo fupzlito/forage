@@ -78,7 +78,7 @@ DEFAULTS: Dict[str, Any] = {
     },
     "browser": {
         "engine": "scrapling",
-        "cdp_url": "",       # engine=obscura: CDP endpoint of the Obscura server (http://host:port or ws://host:port)
+        "cdp_url": "",       # engine=cdp (alias: obscura): remote CDP endpoint (http://host:port or ws://host:port)
         "min_idle": 1,
         "max_instances": 5,
         "idle_timeout": 60,
@@ -230,8 +230,8 @@ class ExtractConfig:
 
 @dataclass(frozen=True)
 class BrowserConfig:
-    engine: str = "scrapling"  # "scrapling" (default), "playwright", "patchright" or "obscura"
-    cdp_url: str = ""  # engine=obscura: CDP endpoint (http://host:port or ws://host:port)
+    engine: str = "scrapling"  # "scrapling" (default), "playwright", "patchright" or "cdp" (alias: "obscura")
+    cdp_url: str = ""  # engine=cdp (alias: obscura): CDP endpoint (http://host:port or ws://host:port)
     min_idle: int = 1
     max_instances: int = 5
     idle_timeout: int = 60
@@ -353,13 +353,13 @@ class ForageConfig:
             )
         if self.browser.flaresolverr_timeout < 0:
             raise ValueError(f"browser.flaresolverr_timeout must be >= 0: {self.browser.flaresolverr_timeout}")
-        if self.browser.engine not in ("playwright", "patchright", "scrapling", "obscura"):
+        if self.browser.engine not in ("playwright", "patchright", "scrapling", "cdp", "obscura"):
             raise ValueError(
                 f"browser.engine invalid: {self.browser.engine!r} "
-                "(use playwright, patchright, scrapling, or obscura)"
+                "(use playwright, patchright, scrapling, or cdp; obscura is an alias)"
             )
-        if self.browser.engine == "obscura" and not self.browser.cdp_url:
-            raise ValueError("browser.engine=obscura requires browser.cdp_url (e.g. http://127.0.0.1:9223)")
+        if self.browser.engine in ("cdp", "obscura") and not self.browser.cdp_url:
+            raise ValueError("browser.engine=cdp (alias: obscura) requires browser.cdp_url (e.g. http://chromium:9222)")
         if self.extract.engine not in ("trafilatura", "readability"):
             raise ValueError(
                 f"extract.engine invalid: {self.extract.engine!r} "

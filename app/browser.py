@@ -138,15 +138,17 @@ class BrowserPool:
         page_action so behaviour matches the Playwright path.
       - playwright: vanilla Playwright Chromium with light stealth
       - patchright: undetected Playwright fork (same API)
-      - obscura: external CDP server (the Obscura Rust/V8 browser). The
-        pool connects via Playwright connect_over_cdp to browser.cdp_url
+      - cdp: remote CDP endpoint (any Chromium with --remote-debugging-port,
+        e.g. a persistent desktop container). The pool connects via
+        Playwright connect_over_cdp to browser.cdp_url. "obscura" is kept as
+        a backwards-compatible alias.
         instead of launching Chromium locally. Concurrency is capped by
         max_instances (the CDP server owns the actual browser processes).
     """
 
     def __init__(self, browser_config: Any, user_agent: Optional[str] = None) -> None:
         self.engine = browser_config.engine
-        self.cdp_url = getattr(browser_config, "cdp_url", "")  # engine=obscura
+        self.cdp_url = getattr(browser_config, "cdp_url", "")  # engine=cdp (alias: obscura)
         self.min_idle = browser_config.min_idle
         self.max_instances = browser_config.max_instances
         self.idle_timeout = browser_config.idle_timeout
@@ -230,13 +232,13 @@ class BrowserPool:
             self._started = True
             logger.info("Scrapling session ready (max_pages=%d)", self.max_instances)
             return
-        if self.engine == "obscura":
-            # External CDP server (Obscura). Connect once; the server owns
+        if self.engine in ("cdp", "obscura"):
+            # Remote CDP endpoint. Connect once; the server owns
             # the browser processes. Concurrency is capped client-side.
             from playwright.async_api import async_playwright
 
             if not self.cdp_url:
-                raise RuntimeError("browser.cdp_url is required for engine=obscura")
+                raise RuntimeError("browser.cdp_url is required for engine=cdp (alias: obscura)")
             self._pw = await async_playwright().start()
             self._cdp_browser = await self._pw.chromium.connect_over_cdp(
                 endpoint_url=self.cdp_url,
@@ -244,7 +246,7 @@ class BrowserPool:
             )
             self._semaphore = asyncio.Semaphore(self.max_instances)
             self._started = True
-            logger.info("Obscura CDP connected: %s", self.cdp_url)
+            logger.info("CDP connected: %s", self.cdp_url)
             return
         if self.engine == "patchright":
             from patchright.async_api import async_playwright
@@ -399,7 +401,7 @@ class BrowserPool:
         chal_cap = self.challenge_timeout if challenge_timeout is None else challenge_timeout
         if self.engine == "scrapling":
             return await self._scrapling_render(url, wait_for, timeout, steps, idle_cap, chal_cap, readability, extra_headers, cookies)
-        if self.engine == "obscura":
+        if self.engine in ("cdp", "obscura"):
             return await self._cdp_render(url, wait_for, timeout, steps, idle_cap, readability, extra_headers, cookies)
         browser = await self.acquire()
         page = None
@@ -476,7 +478,7 @@ class BrowserPool:
         extra_headers: Optional[Dict[str, str]] = None,
         cookies: Optional[Dict[str, str]] = None,
     ) -> Union[str, Dict[str, str]]:
-        """Render via an external Obscura CDP server (engine=obscura).
+        """Render via a remote CDP endpoint (engine=cdp, alias: obscura).
 
         The CDP server owns the browser processes; each request opens a fresh
         page on the shared connected browser. Same load-wait ladder as the

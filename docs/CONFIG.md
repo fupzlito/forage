@@ -137,8 +137,8 @@ extract:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `engine` | `scrapling` | Browser backend engine: `scrapling` (default; StealthyFetcher fingerprint impersonation and Cloudflare bypass), `playwright`, `patchright`, or `obscura` (external Rust/V8 headless browser via CDP). The shipped image bundles the patchright Chromium build only (the scrapling backend); `engine: playwright` needs a one-off `playwright install chromium` in the container, `obscura` needs no local browser. |
-| `cdp_url` | `""` | CDP endpoint URL when `engine: obscura` (e.g. `http://127.0.0.1:9223` or `ws://127.0.0.1:9223`). Ignored for other engines. |
+| `engine` | `scrapling` | Browser backend engine: `scrapling` (default; StealthyFetcher fingerprint impersonation and Cloudflare bypass), `playwright`, `patchright`, or `cdp` (remote CDP endpoint; `obscura` is an alias). The shipped image bundles the patchright Chromium build only (the scrapling backend); `engine: playwright` needs a one-off `playwright install chromium` in the container, `cdp` needs no local browser. |
+| `cdp_url` | `""` | CDP endpoint URL when `engine: cdp` (e.g. `http://chromium:9222`). Ignored for other engines. |
 | `min_idle` | `1` | Warm browser instances kept idle in pool. On `scrapling`, pool size is fixed at 1. |
 | `max_instances` | `5` | Upper limit of concurrent browser instances. |
 | `idle_timeout` | `60` | Idle seconds before closing an unused browser instance. |
@@ -218,8 +218,8 @@ Environment variables provide the highest precedence in configuration resolution
 | `FORAGE_DEFAULT_ENGINES` | `search.default_engines` | Comma-separated default engine filter (e.g. `google,bing,brave,qwant`). Legacy alias: `FORAGE_SEARCH_ENGINES`. |
 | `FORAGE_AVAILABLE_ENGINES` | `search.available_engines` | Comma-separated engine catalog to override live auto-discovery (optional; not needed unless overriding). |
 | `FORAGE_SEARCH_DEFAULT_LANG` | `search.default_lang` | Default search language code (e.g. `en-US`, `pt-BR`). |
-| `FORAGE_BROWSER_ENGINE` | `browser.engine` | Browser engine: `scrapling` (default), `playwright`, `patchright`, or `obscura`. |
-| `FORAGE_BROWSER_CDP_URL` | `browser.cdp_url` | Obscura CDP endpoint URL when `engine=obscura` (e.g. `http://obscura:9223`). |
+| `FORAGE_BROWSER_ENGINE` | `browser.engine` | Browser engine: `scrapling` (default), `playwright`, `patchright`, or `cdp` (alias: `obscura`). |
+| `FORAGE_BROWSER_CDP_URL` | `browser.cdp_url` | Remote CDP endpoint URL when `engine=cdp` (e.g. `http://chromium:9222`). |
 | `FORAGE_BROWSER_HEADLESS` | `browser.headless` | Run browser in headless mode (`true`/`false`). |
 | `FORAGE_BROWSER_LOCALE` | `browser.locale` | Comma-separated `navigator.languages` values for the stealth init script (e.g. `en-US,en`). |
 | `FORAGE_EXTRACT_ENGINE` | `extract.engine` | Extraction engine: `trafilatura` or `readability`. |

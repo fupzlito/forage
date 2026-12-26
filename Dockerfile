@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The default engine is scrapling, whose AsyncStealthySession runs on
 # patchright internally, so patchright's Chromium build (plus system deps)
 # is the only browser bundled here. The playwright package stays installed
-# for engine=obscura (remote CDP, no local browser needed); engine=playwright
+# for engine=cdp (remote CDP, no local browser needed; "obscura" is an alias); engine=playwright
 # requires `playwright install chromium` once inside the container.
 # Dropping playwright's bundled Chromium saves ~650 MB of image size.
 COPY requirements.txt .

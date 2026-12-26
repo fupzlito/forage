@@ -100,7 +100,7 @@ Forage defaults to **`scrapling`** (StealthyFetcher with fingerprint impersonati
 Other engines are supported:
 - **`playwright`**: Vanilla Chromium pool. The shipped image bundles only the patchright Chromium build (the scrapling engine's backend), so this engine needs a one-off `playwright install chromium` inside the container.
 - **`patchright`**: Anti-detection Playwright fork. Works out of the box in the shipped image (its Chromium build is bundled).
-- **`obscura`**: External Rust/V8 headless browser via CDP. Set `browser.engine: obscura` and specify `browser.cdp_url: "ws://127.0.0.1:9223"`. No local browser needed.
+- **`cdp`**: Remote CDP endpoint — any Chromium launched with `--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --remote-allow-origins=*` (e.g. `lscr.io/linuxserver/chromium` on the docker network). Set `browser.engine: cdp` and `browser.cdp_url: "http://chromium:9222"`. No local browser needed. `obscura` is a backwards-compatible alias.
 
 **The browser is opt-in, not the default.** Static extraction (plain HTTP + trafilatura/readability) handles most pages; the browser fires only when a page fails the static path — `force_render: true`, 401/403/429 responses, SPA/challenge detection, or a `domain_overrides` rule says so. When it does run, it ships stealth flags (realistic fingerprint impersonation, masked automation signals), your configured per-domain session cookies, and a Cloudflare Turnstile solver as a last-resort retry — so a browser fetch is as quiet as the static path where it matters.
 
@@ -337,7 +337,7 @@ All settings can be dynamically overridden via Docker environment variables with
 | `FORAGE_SEARXNG_URL` | SearXNG backend service URL | `http://searxng:8080` |
 | `FORAGE_DEFAULT_ENGINES` | Comma-separated default engine filter when no engine is specified | `google,bing,brave,duckduckgo,qwant` |
 | `FORAGE_AVAILABLE_ENGINES` | Comma-separated engine catalog (optional; overrides auto-discovery) | *Auto-discovered from SearXNG* |
-| `FORAGE_BROWSER_ENGINE` | Browser engine (`scrapling`, `playwright`, `patchright`, `obscura`) | `scrapling` |
+| `FORAGE_BROWSER_ENGINE` | Browser engine (`scrapling`, `playwright`, `patchright`, `cdp`) | `scrapling` |
 | `FORAGE_EXTRACT_ENGINE` | Markdown extraction engine (`trafilatura`, `readability`) | `trafilatura` |
 | `FORAGE_SEARCH_NAME` | Custom tool name exposed to LLMs for web search | `web_search` |
 | `FORAGE_EXTRACT_NAME` | Custom tool name exposed to LLMs for web extraction | `web_extract` |

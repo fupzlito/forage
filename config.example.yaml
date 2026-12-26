@@ -162,7 +162,7 @@ extract:
 
 # --- Browser pool (Playwright/Chromium/Scrapling, in-process) --
 browser:
-  engine: scrapling        # "scrapling" (default; strongest anti-bot), "playwright", "patchright", or "obscura" (CDP)
+  engine: scrapling        # "scrapling" (default; strongest anti-bot), "playwright", "patchright", or "cdp" (remote CDP; "obscura" is an alias)
   min_idle: 1              # standby instances kept warm at boot
   max_instances: 5         # maximum parallel browser extraction concurrency
   idle_timeout: 60         # seconds before an idle browser instance terminates
