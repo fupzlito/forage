@@ -9,7 +9,7 @@ A high-performance, single-container drop-in alternative to heavy multi-containe
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg)](#quick-start)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB.svg)](app/)
-[![MCP](https://img.shields.io/badge/MCP-2024--11--05-green.svg)](#5-openwebui--mcp-integration)
+[![MCP](https://img.shields.io/badge/MCP-2025--11--25-green.svg)](#4-openwebui--mcp-integration)
 
 </div>
 
@@ -28,7 +28,7 @@ Everything built on top of commit `93920b3` has been vibecoded to transform Fora
 ## 🚀 What's New in this Fork
 
 - 🔌 **Native Model Context Protocol (MCP) & OpenAI Compatibility**:
-  - MCP over SSE (`GET /mcp/sse`, `POST /mcp/messages`) and standard JSON-RPC (`POST /mcp`).
+  - MCP over SSE (`GET /mcp/sse`, `POST /mcp/messages`) and stateless Streamable HTTP (`POST /mcp`).
   - OpenAI Function-Calling & Chat endpoint (`GET /v1/tools`, `POST /v1/tools/call`, `POST /v1/chat/completions`, `GET /v1/models`).
   - Full OpenAI SSE streaming support on `POST /v1/chat/completions` (`chat.completion.chunk`) when `"stream": true` is passed.
   - Direct OpenAPI schema (`GET /openapi.json`) for seamless OpenWebUI integration.
@@ -280,11 +280,23 @@ curl -N -X POST http://localhost:3672/extract \
 
 ### 4. OpenWebUI & MCP Integration
 
-Connect OpenWebUI directly using either:
+Use a URL reachable from the Open WebUI backend. If Forage authentication is enabled, configure a Bearer token.
+
 - **Native MCP (Streamable HTTP)**: `http://forage:3672/mcp`
 - **OpenAI Compatible Tool Server**: `http://forage:3672/v1` (with full streaming support)
 - **OpenAPI Tool**: Import `http://forage:3672/openapi.json`
-- **MCP SSE (Claude Desktop / Cursor / Cline)**: `http://forage:3672/mcp/sse?api_key=YOUR_FORAGE_API_KEY`
+- **Legacy HTTP+SSE**: `http://forage:3672/mcp/sse`
+
+Streamable HTTP uses the initialize handshake through `2025-11-25` and returns
+JSON-RPC replies on the POST. Clients that probe newer revisions should
+use automatic handshake fallback. Legacy SSE clients can still open an
+unversioned `GET /mcp` with `Accept: text/event-stream`. Route the stream
+and its message POSTs to the same worker. Set the proxy idle timeout above
+the 20-second heartbeat interval and disable response buffering for SSE.
+
+Backend clients normally send no Origin. For clients that send one, set
+`FORAGE_MCP_ALLOWED_ORIGINS` to a comma-separated list of exact origins
+such as `https://chat.example.org`. This setting does not enable CORS.
 
 ---
 

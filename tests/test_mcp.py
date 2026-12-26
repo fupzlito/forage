@@ -4,7 +4,7 @@ import dataclasses
 import json
 import unittest
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -56,94 +56,72 @@ class TestMCPAndOpenAIEndpoints(unittest.TestCase):
         self.assertEqual(response_sse_post.status_code, 200)
         self.assertEqual(response_sse_post.json()["id"], 2)
 
-    def test_mcp_sse_get_stream(self):
-        import asyncio
-        from app.mcp import mcp_sse
-        from unittest.mock import MagicMock
+    def test_mcp_sse_queue_routing(self):
+        from starlette.requests import Request
+        from app.mcp import mcp_sse, _sse_sessions
 
-        async def _test():
-            req = MagicMock()
-            req.headers = {"accept": "text/event-stream"}
+        async def flow():
+            req = Request({"type": "http", "scheme": "http", "server": ("testserver", 80),
+                           "headers": [(b"accept", b"text/event-stream")], "path": "/mcp/sse",
+                           "root_path": "/proxy", "query_string": b"api_key=example"})
             resp = await mcp_sse(req)
             self.assertEqual(resp.media_type, "text/event-stream")
-            # Pull first event from generator
-            gen = resp.body_iterator
-            first_event = await gen.__anext__()
-            self.assertIn("event: endpoint", first_event)
-            self.assertIn("/mcp/messages?session_id=", first_event)
-            await gen.aclose()
+            stream = resp.body_iterator
+            first = await anext(stream)
+            self.assertTrue(first.startswith("event: endpoint\ndata: /proxy/mcp/messages?"))
+            self.assertIn("api_key=example", first)
+            sid = first.split("session_id=")[1].strip()
+            self.assertIn(sid, _sse_sessions)
+            from httpx import ASGITransport, AsyncClient
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                for i, path in enumerate(("/mcp/messages", "/mcp", "/mcp/sse")):
+                    payload = {"jsonrpc": "2.0", "id": i, "method": "ping"}
+                    ack = await client.post(path, params={"session_id": sid}, json=payload)
+                    self.assertEqual((ack.status_code, ack.content), (202, b""))
+                    event = await asyncio.wait_for(anext(stream), 2)
+                    self.assertTrue(event.startswith("event: message"))
+                    self.assertEqual(json.loads(event.split("data: ")[1])["id"], i)
+                await stream.aclose()
+                self.assertNotIn(sid, _sse_sessions)
+                stale = await client.post("/mcp/messages", params={"session_id": sid}, json=payload)
+                self.assertEqual(stale.status_code, 404)
 
-        asyncio.run(_test())
+        asyncio.run(flow())
 
-    def test_mcp_messages_queue_routing(self):
-        """POST /mcp/messages?session_id=... with an active SSE session routes the RPC
-        result into the per-session queue (covers ``if sid in _sse_sessions``).
+    def test_streamable_handshake(self):
+        for version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "future"):
+            result = self.client.post("/mcp", json={
+                "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": version}
+            })
+            self.assertEqual(result.json()["result"]["protocolVersion"],
+                             version if version != "future" else "2025-11-25")
+            self.assertNotIn("mcp-session-id", result.headers)
+        versioned = {"MCP-Protocol-Version": "2025-11-25", "Accept": "text/event-stream"}
+        self.assertEqual(self.client.get("/mcp", headers=versioned).status_code, 405)
+        self.assertEqual(self.client.post("/mcp", headers={"MCP-Protocol-Version": "2026-07-28"},
+                         json={"jsonrpc": "2.0", "id": 1, "method": "server/discover"}).status_code, 400)
 
-        The whole flow runs in ONE event loop: opening the session and calling the
-        handler in separate ``asyncio.run`` loops would trip Python's
-        per-loop async-generator shutdown, which closes the SSE generator and
-        evicts the session before the handler runs."""
-        import asyncio
-        from app.mcp import mcp_messages, mcp_sse, _sse_sessions
+    @patch("app.mcp.execute_tool_call")
+    def test_notifications_never_reply_or_invoke_tools(self, execute):
+        for method in ("notifications/initialized", "notifications/cancelled", "notifications/custom", "tools/call"):
+            ack = self.client.post("/mcp", json={"jsonrpc": "2.0", "method": method})
+            self.assertEqual((ack.status_code, ack.content), (202, b""))
+        execute.assert_not_called()
 
-        payload = {"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {}}
+    def test_mcp_bad_inputs_and_origins(self):
+        import os
+        ping = {"jsonrpc": "2.0", "method": "ping", "id": "one"}
+        with patch.dict(os.environ, {"FORAGE_MCP_ALLOWED_ORIGINS": "https://ui.example.org"}):
+            for path in ("/mcp", "/mcp/sse", "/mcp/messages"):
+                rejected = self.client.post(path, json=ping, headers={"Origin": "https://other.example.org"})
+                self.assertEqual(rejected.status_code, 403)
+            self.assertEqual(self.client.post("/mcp", json=ping, headers={"Origin": "https://ui.example.org"}).status_code, 200)
+        self.assertEqual(self.client.post("/mcp", content=b"{").json()["error"]["code"], -32700)
+        for body in ([], 1, {}, {"method": "ping", "id": 1}):
+            self.assertEqual(self.client.post("/mcp", json=body).json()["error"]["code"], -32600)
+        bad = self.client.post("/mcp", json={**ping, "params": []})
+        self.assertEqual(bad.json()["error"]["code"], -32602)
 
-        async def _flow():
-            req = MagicMock()
-            req.headers = {"accept": "text/event-stream"}
-            resp = await mcp_sse(req)
-            first = await resp.body_iterator.__anext__()
-            sid = first.split("session_id=")[1].split()[0]
-            assert sid in _sse_sessions
-
-            post_req = MagicMock()
-            post_req.app.state.config = None
-            post_req.app.state.browser_pool = None
-            post_req.query_params = {"session_id": sid}
-            post_req.json = AsyncMock(return_value=payload)
-            resp2 = await mcp_messages(post_req)
-            item = _sse_sessions[sid][0].get_nowait()
-            return resp2, item
-
-        resp2, item = asyncio.run(_flow())
-        self.assertEqual(resp2.status_code, 200)
-        self.assertEqual(json.loads(resp2.body), {"status": "accepted"})
-        self.assertEqual(item["id"], 9)
-        self.assertIn("tools", item["result"])
-        names = [t["name"] for t in item["result"]["tools"]]
-        self.assertIn("web_search", names)
-
-    def test_mcp_post_queue_routing(self):
-        """POST /mcp with an explicit session_id takes the same queue branch
-        (``mcp_post``): acknowledged with 200 and the result lands in the
-        per-session queue."""
-        import asyncio
-        from app.mcp import mcp_post, mcp_sse, _sse_sessions
-
-        payload = {"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}}
-
-        async def _flow():
-            req = MagicMock()
-            req.headers = {"accept": "text/event-stream"}
-            resp = await mcp_sse(req)
-            first = await resp.body_iterator.__anext__()
-            sid = first.split("session_id=")[1].split()[0]
-            assert sid in _sse_sessions
-
-            post_req = MagicMock()
-            post_req.app.state.config = None
-            post_req.app.state.browser_pool = None
-            post_req.query_params = {"session_id": sid}
-            post_req.json = AsyncMock(return_value=payload)
-            resp2 = await mcp_post(post_req)
-            item = _sse_sessions[sid][0].get_nowait()
-            return resp2, item
-
-        resp2, item = asyncio.run(_flow())
-        self.assertEqual(resp2.status_code, 200)
-        self.assertEqual(json.loads(resp2.body), {"status": "accepted"})
-        self.assertEqual(item["id"], 10)
-        self.assertIn("serverInfo", item["result"])
     @patch("app.mcp.search_searxng")
     def test_mcp_tools_call_search(self, mock_search):
         mock_search.return_value = {

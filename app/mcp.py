@@ -10,14 +10,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from . import __version__
 from .auth import key_is_valid, load_api_keys
 from .browser import BrowserPool
 from .config import ForageConfig
@@ -28,6 +30,7 @@ from .youtube import search_youtube
 logger = logging.getLogger("forage.mcp")
 
 mcp_router = APIRouter()
+_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def _extract_one(
@@ -80,19 +83,22 @@ def _parse_urls(raw: Any) -> List[str]:
         return [str(u).strip() for u in raw if str(u).strip()]
     return []
 
-# Active SSE sessions for MCP: {session_id: (queue, created_at)}
-_sse_sessions: Dict[str, tuple[asyncio.Queue, float]] = {}
-_SSE_SESSION_TTL = 1800.0  # 30 minutes
-_bearer_scheme = HTTPBearer(auto_error=False)
+
+# Streamable HTTP is stateless. Only legacy SSE clients own a response queue.
+_MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+_sse_sessions: Dict[str, asyncio.Queue] = {}
 
 
-def _evict_stale_sessions() -> None:
-    """Remove SSE sessions older than _SSE_SESSION_TTL (30 min)."""
-    import time
-    now = time.monotonic()
-    stale = [sid for sid, (_, ts) in _sse_sessions.items() if now - ts > _SSE_SESSION_TTL]
-    for sid in stale:
-        _sse_sessions.pop(sid, None)
+def _check_mcp_headers(request: Request) -> None:
+    # Server-to-server clients normally omit Origin. Browser origins must be
+    # explicitly trusted, independently of the client-supplied Host header.
+    origins = request.headers.getlist("origin")
+    allowed = {v.strip() for v in os.getenv("FORAGE_MCP_ALLOWED_ORIGINS", "").split(",") if v.strip()}
+    if origins and (len(origins) != 1 or origins[0] == "null" or origins[0] not in allowed):
+        raise HTTPException(403, "Untrusted MCP origin")
+    versions = request.headers.getlist("mcp-protocol-version")
+    if versions and (len(versions) != 1 or versions[0] not in _MCP_VERSIONS):
+        raise HTTPException(400, "Unsupported MCP protocol version")
 
 
 def _get_config_and_pool(request: Request):
@@ -681,35 +687,48 @@ async def execute_tool_call(
         return {"error": f"Unknown tool: '{name}'. Available tools: '{avail_str}'."}
 
 
+def _rpc_error(msg_id: Any, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+
 async def process_mcp_rpc(
     payload: Dict[str, Any],
     config: ForageConfig,
     browser_pool: BrowserPool,
 ) -> Optional[Dict[str, Any]]:
     """Process an MCP JSON-RPC request and return the JSON-RPC response dict (or None for notifications)."""
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        return _rpc_error(None, -32600, "Invalid Request")
     msg_id = payload.get("id")
-    method = payload.get("method", "")
+    method = payload.get("method")
+    if "method" not in payload and "id" in payload and ("result" in payload or "error" in payload):
+        return None  # Client response, no reply expected.
+    if not isinstance(method, str) or not method:
+        return _rpc_error(None, -32600, "Invalid Request")
+    if "id" not in payload:
+        return None  # A notification must never trigger tool execution or a reply.
+    if type(msg_id) not in (int, str):
+        return _rpc_error(None, -32600, "Invalid request ID")
     params = payload.get("params", {})
+    if not isinstance(params, dict):
+        return _rpc_error(msg_id, -32602, "Invalid params")
 
     if method == "initialize":
+        version = params.get("protocolVersion")
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": version if version in _MCP_VERSIONS else _MCP_VERSIONS[-1],
                 "capabilities": {
                     "tools": {"listChanged": False},
                 },
                 "serverInfo": {
                     "name": "forage",
-                    "version": "0.9.0",
+                    "version": __version__,
                 },
             },
         }
-
-    elif method == "notifications/initialized":
-        # Client acknowledgement, no RPC response needed
-        return None
 
     elif method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
@@ -731,15 +750,17 @@ async def process_mcp_rpc(
         }
 
     elif method == "tools/call":
-        tool_name = params.get("name", "")
+        tool_name = params.get("name")
+        if not isinstance(tool_name, str) or not tool_name:
+            return _rpc_error(msg_id, -32602, "Missing or invalid tool name")
         arguments = params.get("arguments", {})
         if isinstance(arguments, str):
             try:
                 arguments = json.loads(arguments)
             except (ValueError, TypeError):
-                arguments = {}
-        elif not isinstance(arguments, dict):
-            arguments = {}
+                return _rpc_error(msg_id, -32602, "Invalid tool arguments")
+        if not isinstance(arguments, dict):
+            return _rpc_error(msg_id, -32602, "Invalid tool arguments")
         res = await execute_tool_call(tool_name, arguments, config, browser_pool)
 
         if "error" in res:
@@ -767,88 +788,79 @@ async def process_mcp_rpc(
             },
         }
 
-    else:
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "error": {
-                "code": -32601,
-                "message": f"Method '{method}' not found",
-            },
-        }
+    return _rpc_error(msg_id, -32601, f"Method '{method}' not found")
 
 
 # --- API Routes ---
 
-@mcp_router.post("/mcp")
-@mcp_router.post("/mcp/sse")
+@mcp_router.post("/mcp", dependencies=[Depends(_check_mcp_headers)])
+@mcp_router.post("/mcp/sse", dependencies=[Depends(_check_mcp_headers)])
+@mcp_router.post("/mcp/messages", dependencies=[Depends(_check_mcp_headers)])
 async def mcp_post(
     request: Request,
-    session_id: Optional[str] = None,
     _auth: None = Depends(require_mcp_auth),
-) -> JSONResponse:
-    """Standard HTTP POST JSON-RPC endpoint for MCP clients."""
+) -> Response:
+    """Reply inline unless a legacy SSE session explicitly owns the result."""
     config, browser_pool = _get_config_and_pool(request)
-
-    sid = session_id or request.query_params.get("session_id")
-
+    sid = request.query_params.get("session_id")
+    queue = _sse_sessions.get(sid) if sid else None
+    if sid is not None and queue is None:
+        raise HTTPException(404, "Unknown SSE session")
     try:
         body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    except ValueError:
+        return JSONResponse(_rpc_error(None, -32700, "Parse error"), status_code=400)
 
-    # If this POST was tied to an active SSE session, route response through the queue
-    if sid:
-        session_entry = _sse_sessions.get(sid)
-        if session_entry:
-            resp = await process_mcp_rpc(body, config, browser_pool)
-            if resp:
-                await session_entry[0].put(resp)
-            return JSONResponse(content={"status": "accepted"})
-
-    if isinstance(body, list):
-        # Batch RPC requests
-        responses = []
-        for item in body:
-            resp = await process_mcp_rpc(item, config, browser_pool)
-            if resp:
-                responses.append(resp)
-        return JSONResponse(content=responses)
-    else:
-        resp = await process_mcp_rpc(body, config, browser_pool)
-        if resp is None:
-            return JSONResponse(status_code=202, content={"status": "accepted"})
-        return JSONResponse(content=resp)
+    batch = isinstance(body, list)
+    if batch and (not body or request.headers.get("mcp-protocol-version") in ("2025-06-18", "2025-11-25")):
+        return JSONResponse(_rpc_error(None, -32600, "Invalid Request"), status_code=400)
+    replies = []
+    for item in (body if batch else [body]):
+        reply = await process_mcp_rpc(item, config, browser_pool)
+        if reply is not None:
+            replies.append(reply)
+    if not replies:
+        return Response(status_code=202)
+    if queue is not None:
+        if _sse_sessions.get(sid) is not queue:
+            raise HTTPException(404, "SSE session closed")
+        if queue.qsize() + len(replies) > queue.maxsize:
+            raise HTTPException(503, "SSE client backlog full")
+        for reply in replies:
+            queue.put_nowait(reply)
+        return Response(status_code=202)
+    return JSONResponse(replies if batch else replies[0])
 
 
-@mcp_router.get("/mcp")
-@mcp_router.get("/mcp/sse")
+@mcp_router.get("/mcp", dependencies=[Depends(_check_mcp_headers)])
+@mcp_router.get("/mcp/sse", dependencies=[Depends(_check_mcp_headers)])
 async def mcp_sse(
     request: Request,
     _auth: None = Depends(require_mcp_auth),
 ) -> Any:
-    """SSE endpoint for OpenWebUI MCP connection (or direct JSON-RPC discovery on GET)."""
-    accept = request.headers.get("accept", "")
+    """Keep the unversioned GET /mcp alias for existing HTTP+SSE clients."""
+    if request.url.path.endswith("/mcp") and (
+        "mcp-protocol-version" in request.headers or "text/event-stream" not in request.headers.get("accept", "")
+    ):
+        raise HTTPException(405, "Use POST for Streamable HTTP", headers={"Allow": "POST"})
     session_id = str(uuid.uuid4())
-    import time
-    queue: asyncio.Queue = asyncio.Queue()
-    _sse_sessions[session_id] = (queue, time.monotonic())
-    _evict_stale_sessions()
+    queue = asyncio.Queue(maxsize=64)
 
     async def event_generator():
+        _sse_sessions[session_id] = queue
         try:
-            # Preserve query parameters (such as ?api_key=...) so the client's subsequent POST /mcp/messages stays authenticated
-            raw_query = str(request.url.query) if hasattr(request, "url") and hasattr(request.url, "query") and isinstance(request.url.query, str) else ""
-            filtered_query = "&".join(p for p in raw_query.split("&") if p and not p.startswith("session_id="))
-            query_suffix = f"&{filtered_query}" if filtered_query else ""
-
-            # First message: tell client where to POST messages
-            yield f"event: endpoint\ndata: /mcp/messages?session_id={session_id}{query_suffix}\n\n"
+            # Keep the proxy root path and legacy query authentication.
+            endpoint = request.url.replace(
+                path=request.scope.get("root_path", "").rstrip("/") + "/mcp/messages"
+            ).include_query_params(session_id=session_id)
+            yield f"event: endpoint\ndata: {endpoint.path}?{endpoint.query}\n\n"
             while True:
-                data = await queue.get()
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=20)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
                 yield f"event: message\ndata: {json.dumps(data)}\n\n"
-        except asyncio.CancelledError:
-            pass
         finally:
             _sse_sessions.pop(session_id, None)
 
@@ -861,34 +873,6 @@ async def mcp_sse(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@mcp_router.post("/mcp/messages")
-async def mcp_messages(
-    request: Request,
-    session_id: Optional[str] = None,
-    _auth: None = Depends(require_mcp_auth),
-) -> JSONResponse:
-    """Handle incoming JSON-RPC messages from an SSE client."""
-    config, browser_pool = _get_config_and_pool(request)
-
-    sid = session_id or request.query_params.get("session_id")
-
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload")
-
-    resp = await process_mcp_rpc(body, config, browser_pool)
-    if sid and sid in _sse_sessions:
-        if resp:
-            await _sse_sessions[sid][0].put(resp)
-        return JSONResponse(content={"status": "accepted"})
-
-    # Fallback to direct RPC response if session expired or omitted
-    if resp is None:
-        return JSONResponse(status_code=202, content={"status": "accepted"})
-    return JSONResponse(content=resp)
 
 
 @mcp_router.get("/v1/tools")
