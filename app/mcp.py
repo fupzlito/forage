@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -24,7 +25,7 @@ from .auth import key_is_valid, load_api_keys
 from .browser import BrowserPool
 from .config import ForageConfig
 from .extract import DEFAULT_LINKS, MAX_LINKS, clamp_output, extract_url
-from .searxng import search_searxng
+from .searxng import extract_domain, search_searxng
 from .youtube import search_youtube
 
 logger = logging.getLogger("forage.mcp")
@@ -381,6 +382,49 @@ def get_tool_definitions(config: ForageConfig) -> List[Dict[str, Any]]:
     return tools_list
 
 
+def _format_extract_block(result: dict, position: int, config: ForageConfig) -> str:
+    """Render one model-facing source without modifying the structured result."""
+    url = result.get("url", "")
+    if "error" in result:
+        return f"[{position}] {url}\nERROR: {result['error']}"
+
+    title = result.get("title") or ""
+    domain = result.get("domain") or extract_domain(url) or "Source"
+    method = result.get("method", "unknown")
+    content = result.get("content") or ""
+    citation = result.get("citation") or f"[{domain}]({url})"
+    if method.startswith("reddit+"):
+        # A post title may itself be an external URL. Cite the discussion.
+        sub = re.search(r"/r/([a-zA-Z0-9_]+)(?:/|[.?#]|$)", url.split("?")[0])
+        label = f"r/{sub[1]}" if sub else "Reddit"
+        citation = f"[{label}]({url})"
+        # The Reddit parser emits a heading, one metadata line and an
+        # optional outbound link. Never rewrite links in body text or comments.
+        heading = f"# {title}\n\n"
+        if content.startswith(heading + "**Subreddit**:"):
+            metadata, _, rest = content[len(heading):].partition("\n")
+            link = re.match(r"\n\*\*Link\*\*: \[(https?://\S+)\]\(\1\)(?:\n|$)", rest)
+            if link:
+                outbound = "" if title == link[1] else f"\n\n**Link**: <{link[1]}>"
+                content = heading + metadata + outbound + rest[link.end():]
+
+    lines = [f"[{position}] {domain} | {method}", f"CITE AS: {citation}"]
+    if url and url not in citation:
+        lines.append(f"URL: {url}")
+    if title and content.partition("\n")[0].strip() != f"# {title}" and f"[{title}](" not in citation:
+        lines.append(f"TITLE: {title}")
+    if result.get("links"):
+        lines.append("LINKS:")
+        for link in result["links"]:
+            lines.append(f"- [{str(link.get('text', '')).strip()}]({link.get('url', '')})")
+    include_fav = config.extract.include_favicon
+    if include_fav is None:
+        include_fav = config.tools.include_favicon
+    if include_fav and result.get("favicon"):
+        lines.append(f"FAVICON: {result['favicon']}")
+    return "\n".join(lines) + "\n\n" + content
+
+
 async def execute_tool_call(
     name: str,
     arguments: Dict[str, Any],
@@ -555,54 +599,22 @@ async def execute_tool_call(
             for r in extracted if "error" not in r
         ]
 
-        formatted_blocks = []
-        ok_count = sum(1 for r in extracted if "error" not in r)
         from datetime import datetime as _dt
-        _now = _dt.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
-        formatted_blocks.append(f"EXTRACTED {ok_count} of {len(urls)} URLs | {_now}\n---")
-
-        include_fav = config.extract.include_favicon if getattr(config.extract, "include_favicon", None) is not None else getattr(config.tools, "include_favicon", False)
-
-        for idx, r in enumerate(extracted):
-            if "error" in r:
-                formatted_blocks.append(
-                    f"[{idx+1}] {r['url']}\n"
-                    f"ERROR: {r['error']}"
-                )
-            else:
-                t = r.get("title", "")
-                dom = r.get("domain", "")
-                u = r.get("url", "")
-                c = r.get("content", "")
-                m = r.get("method", "unknown")
-                cit = r.get("citation", f"[{dom}]({u})")
-                block = (
-                    f"[{idx+1}] {dom} | {m}\n"
-                    f"URL: {u}\n"
-                    f"TITLE: {t}\n"
-                    f"CITE AS: {cit}"
-                )
-                if r.get('links'):
-                    block += "\nLINKS (fetch the specific article URL, not this page):"
-                    for _lk in r['links']:
-                        _lt = str(_lk.get('text', '')).strip()
-                        block += f"\n- [{_lt}]({_lk.get('url', '')})"
-                if include_fav and r.get('favicon'):
-                    block += f"\nFAVICON: {r['favicon']}"
-                block += f"\n\n{c}"
-                formatted_blocks.append(block)
-
+        ok_count = len(sources)
+        now = _dt.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        blocks = [_format_extract_block(r, i, config) for i, r in enumerate(extracted, 1)]
+        text = "\n\n---\n\n".join(blocks)
         if ok_count == 0:
             err_summary = f"ERROR: All {len(urls)} URLs failed to extract."
             return {
                 "error": "All URLs failed to extract",
                 "results": list(extracted),
-                "formatted_text": f"{err_summary}\n\n" + "\n\n---\n\n".join(formatted_blocks[1:]),
+                "formatted_text": f"{err_summary}\n\n{text}",
             }
         return {
             "results": list(extracted),
             "sources": sources,
-            "formatted_text": "\n\n---\n\n".join(formatted_blocks),
+            "formatted_text": f"EXTRACTED {ok_count} of {len(urls)} URLs | {now}\n\n{text}",
         }
 
     elif name == youtube_name or name == "youtube_search":
@@ -773,7 +785,7 @@ async def process_mcp_rpc(
                 },
             }
 
-        formatted_text = res.get("formatted_text", json.dumps(res, indent=2))
+        formatted_text = res.get("formatted_text") or json.dumps(res, indent=2)
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -1141,9 +1153,7 @@ async def _stream_openai_chat_completions(
 
         from datetime import datetime as _dt
         _now = _dt.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
-        yield _chunk(content=f"EXTRACTING {len(urls)} URLs | {_now}\n\n---\n\n")
-
-        include_fav = config.extract.include_favicon if getattr(config.extract, "include_favicon", None) is not None else getattr(config.tools, "include_favicon", False)
+        yield _chunk(content=f"EXTRACTING {len(urls)} URLs | {_now}\n\n")
 
         async def _one_stream(u: str, pos: int) -> tuple[int, Dict[str, Any]]:
             try:
@@ -1166,31 +1176,10 @@ async def _stream_openai_chat_completions(
 
         tasks = [asyncio.create_task(_one_stream(u, idx + 1)) for idx, u in enumerate(urls)]
         try:
-            for coro in asyncio.as_completed(tasks):
+            for index, coro in enumerate(asyncio.as_completed(tasks)):
                 pos, r = await coro
-                if "error" in r:
-                    block = f"[{pos}] {r['url']}\nERROR: {r['error']}\n\n---\n\n"
-                else:
-                    t = r.get("title", "")
-                    dom = r.get("domain", "")
-                    u = r.get("url", "")
-                    c = r.get("content", "")
-                    m = r.get("method", "unknown")
-                    cit = r.get("citation", f"[{dom}]({u})")
-                    block = (
-                        f"[{pos}] {dom} | {m}\n"
-                        f"URL: {u}\n"
-                        f"TITLE: {t}\n"
-                        f"CITE AS: {cit}"
-                    )
-                    if r.get('links'):
-                        block += "\nLINKS (fetch the specific article URL, not this page):"
-                        for _lk in r['links']:
-                            block += f"\n- [{str(_lk.get('text', '')).strip()}]({_lk.get('url', '')})"
-                    if include_fav and r.get('favicon'):
-                        block += f"\nFAVICON: {r['favicon']}"
-                    block += f"\n\n{c}\n\n---\n\n"
-                yield _chunk(content=block)
+                separator = "\n\n---\n\n" if index else ""
+                yield _chunk(content=separator + _format_extract_block(r, pos, config))
         finally:
             for t in tasks:
                 if not t.done():
@@ -1200,7 +1189,7 @@ async def _stream_openai_chat_completions(
     else:
         # Search execution
         res = await execute_tool_call(tool_name, args, config, browser_pool)
-        formatted_text = res.get("formatted_text", json.dumps(res, indent=2))
+        formatted_text = res.get("formatted_text") or json.dumps(res, indent=2)
         yield _chunk(content=formatted_text)
 
     # Final stop chunk

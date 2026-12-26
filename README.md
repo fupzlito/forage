@@ -287,6 +287,9 @@ Use a URL reachable from the Open WebUI backend. If Forage authentication is ena
 - **OpenAPI Tool**: Import `http://forage:3672/openapi.json`
 - **Legacy HTTP+SSE**: `http://forage:3672/mcp/sse`
 
+MCP tool results use compact Markdown with source citations. Use `POST /extract`
+for structured JSON. Both formats use the same extraction pipeline.
+
 Streamable HTTP uses the initialize handshake through `2025-11-25` and returns
 JSON-RPC replies on the POST. Clients that probe newer revisions should
 use automatic handshake fallback. Legacy SSE clients can still open an

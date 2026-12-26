@@ -122,6 +122,40 @@ class TestMCPAndOpenAIEndpoints(unittest.TestCase):
         bad = self.client.post("/mcp", json={**ping, "params": []})
         self.assertEqual(bad.json()["error"]["code"], -32602)
 
+    @patch("app.mcp.extract_url", new_callable=AsyncMock)
+    def test_reddit_markdown_cites_thread_once(self, fetch):
+        from app.reddit import parse_reddit_json
+        thread = "https://www.reddit.com/r/LocalLLaMA/comments/abc123/story/"
+        target = "https://example.org/model"
+        post = {"title": target, "url": target, "subreddit_name_prefixed": "r/LocalLLaMA",
+                "author": "example", "selftext": "Original body.", "num_comments": 1}
+        content, title = parse_reddit_json([{"data": {"children": [{"data": post}]}}])
+        fetch.return_value = {"method": "reddit+json", "url": thread, "title": title,
+                              "content": content, "citation": f"[Source: {target}]({thread})"}
+        rpc = {"jsonrpc": "2.0", "method": "tools/call", "id": 1,
+               "params": {"name": "web_extract", "arguments": {"urls": [thread]}}}
+        result = self.client.post("/mcp", json=rpc).json()["result"]
+        text = result["content"][0]["text"]
+        self.assertIn("[1] reddit.com | reddit+json", text)
+        self.assertIn(f"CITE AS: [r/LocalLLaMA]({thread})", text)
+        self.assertEqual(text.count(thread), 1)
+        self.assertEqual(text.count(target), 1)
+        self.assertNotIn("---", text)
+        self.assertIn("Original body.", text)
+        self.assertEqual(fetch.return_value["content"], content)
+        self.assertIn("**Link**:", content)
+
+    def test_preserve_distinct_link_and_body(self):
+        from app.mcp import _format_extract_block
+        body = "Body with **Link**: [example](https://example.org)\n\n---\n\n## Comments"
+        link = "https://example.org/model"
+        item = {"url": "https://reddit.com/r/test/comments/123456/", "title": "Model",
+                "method": "reddit+arctic", "content": f"# Model\n\n**Subreddit**: r/test\n\n**Link**: [{link}]({link})\n\n{body}"}
+        text = _format_extract_block(item, 1, config)
+        self.assertEqual(text.count(link), 1)
+        self.assertTrue(text.endswith(body))
+        self.assertNotIn("TITLE:", text)
+
     @patch("app.mcp.search_searxng")
     def test_mcp_tools_call_search(self, mock_search):
         mock_search.return_value = {
