@@ -82,9 +82,14 @@ class TestNativeMarkdown(unittest.TestCase):
                         )
 
     def test_envelope_has_all_keys(self):
-        for key in ("position", "domain", "url", "title", "content", "raw_content",
+        for key in ("position", "domain", "url", "title", "content",
                     "method", "citation", "extracted_at"):
             self.assertIn(key, self.result, f"missing envelope key: {key}")
+
+    def test_raw_content_collapsed_when_mirror(self):
+        # raw_content_markdown is True in the fake config: raw_content would
+        # be an exact mirror of content, so it must be dropped (dedup).
+        self.assertNotIn("raw_content", self.result)
 
     def test_title_derived_from_heading(self):
         self.assertEqual(self.result["title"], "My Article")

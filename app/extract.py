@@ -65,6 +65,41 @@ def clamp_output(res: Dict[str, Any], max_chars: Optional[int]) -> Dict[str, Any
         truncated["raw_content"] = res["raw_content"][:max_chars]
     return truncated
 
+
+def _raw_content_redundant(raw: str, content: str) -> bool:
+    """True when raw_content merely mirrors content (the token-doubling case).
+
+    raw_content earns its tokens only when it carries different bytes (raw
+    HTML via raw_content_markdown: false). Identical or near-identical
+    mirrors -- length within 5% AND agreeing over the first 95% of the
+    shorter string -- are collapsed so the same text is not billed twice.
+    """
+    if not raw or not content:
+        return True
+    if raw == content or raw.rstrip() == content.rstrip():
+        return True
+    if min(len(raw), len(content)) < 0.95 * max(len(raw), len(content)):
+        return False
+    cut = int(min(len(raw), len(content)) * 0.95)
+    if cut == 0:
+        return raw.rstrip() == content.rstrip()
+    return raw[:cut] == content[:cut]
+
+
+def _collapse_raw_content(res: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop result["raw_content"] when it mirrors result["content"].
+
+    Mutates and returns res. raw_content survives only when it differs
+    materially (raw HTML, or genuinely different markdown)."""
+    raw = res.get("raw_content")
+    if raw is None:
+        return res
+    content = res.get("content")
+    if not isinstance(raw, str) or not content or _raw_content_redundant(raw, content):
+        res.pop("raw_content", None)
+    return res
+
+
 # One short retry for transient server-side errors (rate limit / 5xx blips).
 # Static-only: the hybrid flow already falls back to the browser on 403/429,
 # so retrying here targets brief 429/5xx spikes, not persistent blocks.
@@ -475,13 +510,13 @@ async def _extract_document(
         raw_content = text
     else:
         raw_content = ""
-    return {
+    return _collapse_raw_content({
         "url": url,
         "title": title,
         "content": text,
         "raw_content": raw_content,
         "method": method_label,
-    }
+    })
 
 
 async def fetch_static(
@@ -701,7 +736,6 @@ async def _try_arctic_shift_extract(
             return {
                 "title": title,
                 "content": markdown_content,
-                "raw_content": markdown_content,
                 "method": "reddit+arctic",
             }
     except Exception as exc:  # noqa: BLE001
@@ -831,7 +865,6 @@ async def _try_reddit_extract(
                         return {
                             "title": title,
                             "content": markdown_content,
-                            "raw_content": markdown_content,
                             "method": "reddit+json",
                         }
                 except Exception as parse_err:  # noqa: BLE001
@@ -972,7 +1005,7 @@ async def extract_url(
     if reddit_result is not None:
         reddit_result["url"] = original_url
         reddit_result["citation"] = f"[Source: {reddit_result['title']}]({original_url})"
-        return reddit_result
+        return _collapse_raw_content(reddit_result)
 
     # Tier 1.5: Arctic Shift archive for thread comments. Only reached when
     # Tier 1/1b did not serve the thread (Reddit .json is logged-out-blocked
@@ -981,7 +1014,7 @@ async def extract_url(
     if arctic_result is not None:
         arctic_result["url"] = original_url
         arctic_result["citation"] = f"[Source: {arctic_result['title']}]({original_url})"
-        return arctic_result
+        return _collapse_raw_content(arctic_result)
 
     # The extract engine (trafilatura vs readability) applies ONLY to browser
     # renders. It must NOT force the browser: pages that extract fine with
@@ -1085,11 +1118,12 @@ async def extract_url(
             "url": original_url,
             "title": title,
             "content": content,
-            "raw_content": raw_content,
             "method": "markdown",
             "citation": citation,
             "extracted_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
         }
+        if raw_content and not _raw_content_redundant(raw_content, content):
+            result["raw_content"] = raw_content
         if url != original_url:
             result["rewritten_url"] = url
         return result
@@ -1333,7 +1367,7 @@ async def extract_url(
         result["links"] = page_links
     if include_fav and favicon:
         result["favicon"] = favicon
-    if raw_content and raw_content != content:
+    if raw_content and not _raw_content_redundant(raw_content, content):
         result["raw_content"] = raw_content
     if url != original_url:
         result["rewritten_url"] = url
