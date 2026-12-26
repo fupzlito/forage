@@ -72,7 +72,8 @@ DEFAULTS: Dict[str, Any] = {
         "allow_private_ips": False,
         "max_document_bytes": 150_000_000,
         "max_response_bytes": 50_000_000,
-        "reddit_mirror": None,
+        "reddit_impersonate": "chrome131",
+        "reddit_browser_fallback": True,
         "reddit_arctic_shift": True,
     },
     "browser": {
@@ -222,7 +223,8 @@ class ExtractConfig:
     allow_private_ips: bool = False
     max_document_bytes: int = 150_000_000  # 150 MB cap for document downloads
     max_response_bytes: int = 50_000_000  # 50 MB cap for static HTML responses
-    reddit_mirror: Optional[str] = None  # tier 2 redlib mirror (None = disabled)
+    reddit_impersonate: str = "chrome131"  # curl_cffi impersonation for Tier 1 .json (TLS fingerprint; see extract.py)
+    reddit_browser_fallback: bool = True  # Tier 3 browser fallback when Tier 1/1.5 miss (requires reddit.com scroll: true)
     reddit_arctic_shift: bool = True  # tier 1.5: Arctic Shift archive API for thread comments (None/disabled = off)
 
 
@@ -506,8 +508,10 @@ def _apply_env_overrides(merged: Dict[str, Any]) -> Dict[str, Any]:
             merged.setdefault("extract", {})["max_response_bytes"] = int(os.environ["FORAGE_EXTRACT_MAX_WEBPAGE_SIZE"]) * 1_000_000
         except ValueError:
             pass
-    if "FORAGE_REDDIT_MIRROR" in os.environ:
-        merged.setdefault("extract", {})["reddit_mirror"] = os.environ["FORAGE_REDDIT_MIRROR"].strip()
+    if "FORAGE_REDDIT_IMPERSONATE" in os.environ:
+        merged.setdefault("extract", {})["reddit_impersonate"] = os.environ["FORAGE_REDDIT_IMPERSONATE"].strip()
+    if "FORAGE_REDDIT_BROWSER_FALLBACK" in os.environ:
+        merged.setdefault("extract", {})["reddit_browser_fallback"] = _parse_bool(os.environ["FORAGE_REDDIT_BROWSER_FALLBACK"])
     if "FORAGE_REDDIT_ARCTIC_SHIFT" in os.environ:
         merged.setdefault("extract", {})["reddit_arctic_shift"] = _parse_bool(os.environ["FORAGE_REDDIT_ARCTIC_SHIFT"])
 

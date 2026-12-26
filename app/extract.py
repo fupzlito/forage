@@ -4,7 +4,8 @@ Top-level flow of ``extract_url`` (config-driven):
 
   1. Normalize the Reddit URL and resolve any domain override.
   2. Document path (PDF/DOCX/XLSX/PPTX/RTF) if not force-rendered.
-  3. Reddit fast path: Tier 1 (official ``.json``) -> Tier 2 (Redlib mirror)
+  3. Reddit fast path: Tier 1 (official ``.json`` via curl_cffi
+     impersonation) -> Tier 1b (old.reddit.com) -> Tier 1.5 (Arctic Shift)
      -> Tier 3 (browser fallback).
   4. Static fetch with markdown negotiation.
   5. Hybrid browser fallback when the static result is not enough:
@@ -640,11 +641,6 @@ def _set_reddit_json_cooldown(cooldown_seconds: float = 30.0) -> None:
     logger.info("Reddit .json API rate-limited (403/429); entering %.1fs cooldown", cooldown_seconds)
 
 
-def _reddit_mirror(config) -> Optional[str]:
-    """Return the configured tier 2 mirror, or None when unset."""
-    return config.extract.reddit_mirror
-
-
 _ARCTIC_SHIFT_BASE = "https://arctic-shift.photon-reddit.com"
 
 
@@ -661,7 +657,7 @@ async def _try_arctic_shift_extract(
     and no rate limits that block logged-out access.
 
     Returns a result dict with method "reddit+arctic" or None to fall
-    through to the next tier (mirror / browser)."""
+    through to the next tier (old.reddit / browser)."""
     if not config.extract.reddit_arctic_shift:
         return None
 
@@ -720,219 +716,164 @@ async def _try_reddit_extract(
     extra_headers: Optional[Dict[str, str]] = None,
     cookies: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """3-tier extraction for Reddit: 1) .json API, 2) Redlib mirror, 3) None (fallback to browser)."""
+    """Reddit fast path: Tier 1 (.json via curl_cffi impersonation, www) ->
+    Tier 1b (.json via curl_cffi, old.reddit.com) -> None (caller: Tier 1.5
+    Arctic Shift, then Tier 3 browser).
+
+    Route allowlist verified 2026-12-26 (cookies attached): only /top and
+    the bare /r/<sub>.json survive on .json endpoints; /hot, /new, /rising
+    and every /search form return 403 "network security" for everyone,
+    browser or not. normalize_reddit_url() rewrites the dead sorts to /top;
+    search URLs are never attempted here -- use web_search site:reddit.com.
+    """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if host not in ("reddit.com", "www.reddit.com"):
+    if host not in ("reddit.com", "www.reddit.com", "old.reddit.com"):
         return None
     path = parsed.path or ""
-    # Support subreddit listings (/r/...), comments threads, user pages (/user/), searches (/search)
+    # Support subreddit listings (/r/...), comments threads, user pages (/user/)
     if not (
         path.startswith("/r/")
         or path.startswith("/user/")
         or path.startswith("/u/")
-        or path.startswith("/search")
-        or path.startswith("/top")
-        or path.startswith("/hot")
-        or path.startswith("/new")
         or "/comments/" in path
     ):
         return None
 
-    # --- Tier 1: Official Reddit .json endpoint ---
-    if not _is_reddit_json_on_cooldown():
+    # --- Tier 1 / Tier 1b: Official Reddit .json via curl_cffi impersonation ---
+    # TLS fingerprinting, not cookies: httpx + ForageBot UA returns 403 for
+    # every .json route; the same cookies/IP with curl_cffi chrome131
+    # impersonation returns 200 with the full comment tree. cookies=None
+    # still 403s on /top, so Tier 1 requires cookies; with no cookies the
+    # browser tier (Tier 3) is the better path anyway.
+    if not _is_reddit_json_on_cooldown() and cookies:
         clean_path = path.rstrip("/")
         if not clean_path.endswith(".json"):
             clean_path += ".json"
         if "/comments/" in clean_path:
-            json_url = f"https://www.reddit.com{clean_path}?raw_json=1&limit=100&depth=10"
-        elif "search" in clean_path:
-            q_part = f"{parsed.query}&raw_json=1" if parsed.query else "raw_json=1"
-            if "type=" not in q_part:
-                q_part += "&type=link"
-            json_url = f"https://www.reddit.com{clean_path}?{q_part}"
+            json_path = f"{clean_path}?raw_json=1&limit=100&depth=20"
         elif parsed.query:
-            json_url = f"https://www.reddit.com{clean_path}?{parsed.query}&raw_json=1"
+            json_path = f"{clean_path}?{parsed.query}&raw_json=1"
         else:
-            json_url = f"https://www.reddit.com{clean_path}?raw_json=1"
+            json_path = f"{clean_path}?raw_json=1"
 
+        # Prefer www; old.reddit serves the same payload and may sit behind
+        # a different edge rule. Fall through to the other host only when
+        # the first returns a block page / non-JSON.
+        hosts = ["https://www.reddit.com", "https://old.reddit.com"]
         headers = {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept": "application/json",
             "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://www.reddit.com/",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "same-origin",
-            "Sec-Fetch-User": "?1",
         }
+        cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
         if extra_headers:
             headers.update(extra_headers)
+        headers["Cookie"] = cookie_header
 
-        try:
-            await _throttle_reddit_request()
-            async with httpx.AsyncClient(timeout=min(timeout, 8), headers=headers, cookies=cookies, follow_redirects=True) as client:
-                resp = await client.get(json_url)
-                # Reddit's logged-out gate (since May 2026): HTTP 200 with a
-                # "Prove your humanity" reCAPTCHA page instead of JSON. The
-                # same block behind 403/429 rate limits: enter cooldown so we
-                # stop hammering the endpoint, and log loudly (this used to be
-                # silent: resp.json() threw, was logged at debug, fell through).
-                resp_title = _extract_title(resp.text) if resp.text else ""
-                if resp.status_code == 200 and looks_like_challenge(resp.text, resp_title):
+        impersonate = getattr(config.extract, "reddit_impersonate", "chrome131") or "chrome131"
+
+        for host_base in hosts:
+            try:
+                await _throttle_reddit_request()
+                # curl_cffi is sync: run in a thread so the event loop is not blocked.
+                resp = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        _reddit_json_request,
+                        f"{host_base}{json_path}",
+                        impersonate,
+                        headers,
+                        min(timeout, 8),
+                    ),
+                    timeout=min(timeout, 8) + 2.0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Reddit Tier 1 (.json) failed for %s: %s", url, exc)
+                continue
+
+            status, payload = resp
+            if status == 200 and isinstance(payload, str) and payload:
+                # Text fallback (block page / HTML shell): not JSON.
+                title = _extract_title(payload)
+                if looks_like_challenge(payload, title):
                     logger.warning(
                         "Reddit Tier 1 (.json) blocked by challenge page (%s) for %s; "
                         "entering cooldown and falling back to the next tier",
-                        resp_title or "unknown", url,
+                        title or "unknown", url,
                     )
                     _set_reddit_json_cooldown(30.0)
-                elif resp.status_code in (403, 404, 200) and resp.text:
-                    try:
-                        data = resp.json()
-                        if isinstance(data, dict):
-                            err = data.get("error")
-                            reason = str(data.get("reason", "")).lower()
-                            msg = data.get("message")
-                            sub_name = f"r/{path.split('/')[2]}" if path.startswith("/r/") and len(path.split("/")) > 2 else "Reddit Community"
-
-                            # Handle explicit private/banned/quarantined/gold subreddits
-                            if reason in ("private", "banned", "quarantined", "gold_only") or err in (403, "403"):
-                                return make_reddit_status_result(sub_name, reason if reason in ("private", "banned") else "restricted", details=msg, method="reddit+forbidden")
-
-                            # Handle not found error objects
-                            if err in (404, "404", "Not Found") or reason == "not_found":
-                                return make_reddit_status_result(sub_name, "not_found", details=msg, method="reddit+not_found")
-
-                            # If Reddit returned an empty listing for a specific subreddit (non-existent / search redirect)
-                            is_sub_path = path.startswith("/r/") and len(path.split("/")) > 2
-                            final_url = str(resp.url).lower() if hasattr(resp, "url") else ""
-                            is_search_redirect = "search" in final_url or "subreddits" in final_url
-
-                            if data.get("kind") == "Listing" and not data.get("data", {}).get("children"):
-                                if is_sub_path or is_search_redirect:
-                                    return make_reddit_status_result(sub_name, "not_found", method="reddit+not_found")
-
-                            # Normal listing/thread
-                            markdown_content, title = parse_reddit_json(data)
-
-                            # If a specific subreddit was requested but Reddit redirected to a search listing with other subreddits/results
-                            if is_sub_path and is_search_redirect:
-                                warning_notice = f"> ⚠️ **Note**: The subreddit `{sub_name}` was not found. Showing automatic Reddit search results instead.\n\n"
-                                markdown_content = warning_notice + markdown_content
-
-                            return {
-                                "title": title,
-                                "content": markdown_content,
-                                "raw_content": markdown_content,
-                                "method": "reddit+json",
-                            }
-                        elif isinstance(data, list):
-                            markdown_content, title = parse_reddit_json(data)
-                            return {
-                                "title": title,
-                                "content": markdown_content,
-                                "raw_content": markdown_content,
-                                "method": "reddit+json",
-                            }
-                    except Exception as parse_err:  # noqa: BLE001
-                        logger.warning("Reddit Tier 1 (.json) returned unparseable content for %s: %s", url, parse_err)
-
-                if resp.status_code in (403, 429):
-                    logger.warning("Reddit Tier 1 (.json) rate-limited/blocked (HTTP %d) for %s; entering 30s cooldown", resp.status_code, url)
-                    _set_reddit_json_cooldown(30.0)
-                elif resp.status_code == 404:
-                    sub_name = f"r/{path.split('/')[2]}" if path.startswith("/r/") and len(path.split("/")) > 2 else "Reddit Community"
-                    return make_reddit_status_result(sub_name, "not_found", method="reddit+not_found")
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Reddit Tier 1 (.json) failed for %s: %s", url, exc)
-
-    # --- Tier 2: Redlib Mirror (only when a mirror host is configured) ---
-    if _reddit_mirror(config) is None:
-        return None
-    # The mirror is a plain static HTML endpoint. It does NOT need the Chrome
-    # navigation headers (Sec-Fetch-*) built for Tier 1's ``.json`` request;
-    # those navigation headers are meaningless against a non-origin mirror and
-    # only add a failure mode. Use a lean profile here instead.
-    mirror_headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": "https://www.reddit.com/",
-    }
-    clean_html_path = path.replace("/.json", "/").replace(".json", "")
-    # Redlib thread pages 403 unless the slash between subreddit and
-    # "comments" is percent-encoded (redlib-org/redlib#591):
-    # /r/x/comments/1abc  -> 403
-    # /r/x%2fcomments/1abc -> 200
-    if "/comments/" in clean_html_path:
-        clean_html_path = clean_html_path.replace("/comments/", "%2fcomments/", 1)
-    mirror = (config.extract.reddit_mirror or "").strip().rstrip("/")
-    if not mirror.startswith(("http://", "https://")):
-        mirror = f"https://{mirror}"
-    mirror_url = f"{mirror}{clean_html_path}"
-    if parsed.query:
-        mirror_url += f"?{parsed.query}"
-
-    try:
-        await _throttle_reddit_request()
-        async with httpx.AsyncClient(timeout=min(timeout, 4), headers=mirror_headers, follow_redirects=True) as client:
-            mresp = await client.get(mirror_url)
-            sub_name = f"r/{path.split('/')[2]}" if path.startswith("/r/") and len(path.split("/")) > 2 else "Reddit Community"
-            if mresp.status_code == 404:
+                    continue
+                # 200 but not JSON: try the other host.
+                continue
+            if status == 200 and isinstance(payload, dict):
+                err = payload.get("error")
+                reason = str(payload.get("reason", "")).lower()
+                if reason in ("private", "banned", "quarantined", "gold_only") or err in (403, "403"):
+                    sub_name = (
+                        f"r/{path.split('/')[2]}"
+                        if path.startswith("/r/") and len(path.split("/")) > 2
+                        else "Reddit Community"
+                    )
+                    return make_reddit_status_result(
+                        sub_name, reason if reason in ("private", "banned") else "restricted",
+                        details=str(payload.get("message", "")), method="reddit+forbidden",
+                    )
+                if err in (404, "404", "Not Found") or reason == "not_found":
+                    sub_name = (
+                        f"r/{path.split('/')[2]}"
+                        if path.startswith("/r/") and len(path.split("/")) > 2
+                        else "Reddit Community"
+                    )
+                    return make_reddit_status_result(sub_name, "not_found", details=str(payload.get("message", "")), method="reddit+not_found")
+            if status == 200 and isinstance(payload, (dict, list)):
+                try:
+                    markdown_content, title = parse_reddit_json(payload)
+                    if markdown_content:
+                        return {
+                            "title": title,
+                            "content": markdown_content,
+                            "raw_content": markdown_content,
+                            "method": "reddit+json",
+                        }
+                except Exception as parse_err:  # noqa: BLE001
+                    logger.warning(
+                        "Reddit Tier 1 (.json) returned unparseable content for %s: %s",
+                        url, parse_err,
+                    )
+                continue
+            if status in (403, 429):
+                logger.warning(
+                    "Reddit Tier 1 (.json) rate-limited/blocked (HTTP %d) for %s; entering 30s cooldown",
+                    status, url,
+                )
+                _set_reddit_json_cooldown(30.0)
+                continue
+            if status == 404:
+                sub_name = (
+                    f"r/{path.split('/')[2]}"
+                    if path.startswith("/r/") and len(path.split("/")) > 2
+                    else "Reddit Community"
+                )
                 return make_reddit_status_result(sub_name, "not_found", method="reddit+not_found")
-            if mresp.status_code == 403:
-                return make_reddit_status_result(sub_name, "private", method="reddit+forbidden")
-            if mresp.status_code == 200 and mresp.text:
-                html = mresp.text
-                title = _extract_title(html)
-                lower_html = html.lower()
-                m_final_url = str(mresp.url).lower() if hasattr(mresp, "url") else ""
-
-                if "private community" in lower_html or "this community is private" in lower_html:
-                    return make_reddit_status_result(sub_name, "private", method="reddit+forbidden")
-                if "community has been banned" in lower_html or "subreddit is banned" in lower_html:
-                    return make_reddit_status_result(sub_name, "banned", method="reddit+forbidden")
-
-                not_found_markers = (
-                    "subreddit not found",
-                    "community not found",
-                    "user not found",
-                    "page not found",
-                    "this community does not exist",
-                    "this community doesn't exist",
-                    "post not found",
-                )
-                if any(m in lower_html for m in not_found_markers):
-                    return make_reddit_status_result(sub_name, "not_found", method="reddit+not_found")
-                content, raw_content = _to_output(
-                    html,
-                    "markdown",
-                    readability=False,
-                    main=False,
-                    max_chars=config.extract.max_content_chars,
-                    raw_md=config.extract.raw_content_markdown,
-                )
-                if (
-                    content
-                    and not looks_like_challenge(html, title)
-                    and "welcome to reddit" not in title.lower()
-                    and "log in to use old reddit" not in content.lower()
-                    and "verifying your browser" not in title.lower()
-                    and "anubis" not in html.lower()
-                    and len(content) > 100
-                ):
-                    return {
-                        "title": title or _title_from_url(url),
-                        "content": content,
-                        "raw_content": raw_content,
-                        "method": "reddit+mirror",
-                    }
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Reddit Tier 2 (mirror) failed for %s: %s", url, exc)
-
-    # --- Tier 3: None (caller falls back to browser render) ---
+    # --- Tier 3: None (caller falls back to Arctic Shift, then browser render) ---
     return None
 
+
+def _reddit_json_request(url: str, impersonate: str, headers: Dict[str, str], timeout: int):
+    """Sync curl_cffi GET returning (status, parsed_json_or_text).
+
+    Runs in a worker thread. Returns (status, dict|list) when the body parses
+    as JSON, (status, raw text) otherwise. Never raises.
+    """
+    try:
+        from curl_cffi import requests as _cr  # noqa: PLC0415
+
+        resp = _cr.get(url, impersonate=impersonate, headers=headers, timeout=timeout)
+        try:
+            return resp.status_code, resp.json()
+        except Exception:  # noqa: BLE001
+            return resp.status_code, resp.text
+    except Exception:  # noqa: BLE001
+        return 0, ""
 
 async def extract_url(
     config: ForageConfig,
@@ -980,8 +921,7 @@ async def extract_url(
     # Extract engine: request-level is absolute; then the domain override;
     # then Reddit default ("readability", required for custom <shreddit-comment> components);
     # then the global default ("trafilatura").
-    mirror_host = _reddit_mirror(config)
-    is_reddit = "reddit.com" in url.lower() or (mirror_host is not None and mirror_host in url.lower())
+    is_reddit = "reddit.com" in url.lower() or "old.reddit.com" in url.lower()
     effective_engine = (
         engine
         or (override.engine if override is not None else None)
@@ -1020,7 +960,7 @@ async def extract_url(
             doc_result["url"] = original_url
             return doc_result
 
-    # Reddit fast path: Tier 1 (.json) -> Tier 2 (Redlib mirror) -> Tier 3 (browser fallback).
+    # Reddit fast path: Tier 1 (.json via curl_cffi) -> Tier 1b (old.reddit) -> Tier 1.5 (Arctic Shift) -> Tier 3 (browser fallback).
     # Always attempt the lightweight Reddit pipeline before launching a heavy browser session.
     reddit_result = await _try_reddit_extract(
         config,
@@ -1035,8 +975,8 @@ async def extract_url(
         return reddit_result
 
     # Tier 1.5: Arctic Shift archive for thread comments. Only reached when
-    # Tier 1/2 did not serve the thread (Reddit .json is logged-out-blocked
-    # since May 2026). Skipped for non-thread URLs (feeds, search, user pages).
+    # Tier 1/1b did not serve the thread (Reddit .json is logged-out-blocked
+    # since May 2026). Skipped for non-thread URLs (feeds, user pages).
     arctic_result = await _try_arctic_shift_extract(config, url, effective_timeout)
     if arctic_result is not None:
         arctic_result["url"] = original_url
@@ -1048,6 +988,10 @@ async def extract_url(
     # plain HTTP + trafilatura stay on the static path. The browser is only
     # used when an override/request demands it or the hybrid check needs it.
     want_browser = effective_force_render or bool(effective_wait_for)
+    if is_reddit and not config.extract.reddit_browser_fallback:
+        # Tier 3 disabled: Tier 1/1.5 missed and the operator does not want a
+        # browser render for this Reddit URL. Fall through to the generic flow.
+        want_browser = False
 
     html: Optional[Union[str, Dict[str, str]]] = None
     status = 0
@@ -1212,8 +1156,7 @@ async def extract_url(
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Browser render failed for %s: %s", url, exc)
 
-    mirror_host = _reddit_mirror(config)
-    if isinstance(html, str) and ("reddit.com" in original_url.lower() or (mirror_host is not None and mirror_host in original_url.lower())):
+    if isinstance(html, str) and ("reddit.com" in original_url.lower() or "old.reddit.com" in original_url.lower()):
         html = strip_reddit_ads_from_html(html)
 
     content, raw_content = _to_output(
@@ -1243,7 +1186,7 @@ async def extract_url(
             hint = (
                 "Reddit search is blocked for logged-out requests. Use the web_search tool with site:reddit.com to find posts, then extract individual thread URLs."
                 if is_search
-                else "Reddit is blocking logged-out requests from this server. Configure a Reddit session (FORAGE_REDDIT_SESSION / FORAGE_REDDIT_TOKEN_V2) or a tier 2 mirror to restore access."
+                else "Reddit is blocking logged-out requests from this server. Configure a Reddit session (FORAGE_REDDIT_SESSION / FORAGE_REDDIT_TOKEN_V2) to restore access."
             )
             return {
                 "url": original_url,
@@ -1261,12 +1204,7 @@ async def extract_url(
         )
         solver_attempted = True
         if solved is not None and not looks_like_challenge(solved, _extract_title(solved)):
-            mirror_host = _reddit_mirror(config)
-            html = (
-                strip_reddit_ads_from_html(solved)
-                if ("reddit.com" in original_url.lower() or (mirror_host is not None and mirror_host in original_url.lower()))
-                else solved
-            )
+            html = strip_reddit_ads_from_html(solved) if "reddit.com" in original_url.lower() else solved
             title = _extract_title(html)
             method = "flaresolverr"
             # Solver returns raw full-page DOM; reset the stale readability
@@ -1301,13 +1239,12 @@ async def extract_url(
                 logger.warning("Solver retry failed for %s: %s", url, exc)
                 solver_html = None
             if solver_html:
-                mirror_host = _reddit_mirror(config)
                 # Solver returns raw full-page DOM (not the Readability article DOM);
                 # the earlier readability_rendered flag is now stale. Reset it so
                 # _to_output falls through to the trafilatura path instead of
                 # markdownifying the entire page shell.
                 readability_rendered = False
-                html = strip_reddit_ads_from_html(solver_html) if ("reddit.com" in original_url.lower() or (mirror_host is not None and mirror_host in original_url.lower())) else solver_html
+                html = strip_reddit_ads_from_html(solver_html) if "reddit.com" in original_url.lower() else solver_html
                 method = "browser+solver"
                 title = _extract_title(html)
                 content, raw_content = _to_output(
@@ -1332,8 +1269,7 @@ async def extract_url(
     if readability_rendered and method == "browser":
         method = "browser+readability"
 
-    mirror_host = _reddit_mirror(config)
-    if "reddit.com" in original_url.lower() or (mirror_host is not None and mirror_host in original_url.lower()):
+    if "reddit.com" in original_url.lower():
         parsed_orig = urlparse(original_url)
         path_orig = parsed_orig.path or ""
         sub_name = f"r/{path_orig.split('/')[2]}" if path_orig.startswith("/r/") and len(path_orig.split("/")) > 2 else "Reddit Community"

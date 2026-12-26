@@ -326,26 +326,31 @@ class TestRedditJSON(unittest.TestCase):
 
     def test_reddit_private_and_not_found_handling(self):
         import asyncio
-        from unittest.mock import AsyncMock, MagicMock, patch
-        from app.extract import _try_reddit_extract
+        from app import extract as _ex
         from app.config import load_config
 
         cfg = load_config()
 
         async def _test():
-            # 1. Private subreddit JSON response
-            mock_client = AsyncMock()
-            mock_resp_priv = MagicMock()
-            mock_resp_priv.status_code = 403
-            mock_resp_priv.text = '{"reason": "private", "message": "Forbidden", "error": 403}'
-            mock_resp_priv.json.return_value = {"reason": "private", "message": "Forbidden", "error": 403}
+            # 1. Private subreddit JSON response (Tier 1 via curl_cffi)
+            def _fake_request(url, impersonate, headers, timeout):
+                return 200, {"reason": "private", "message": "Forbidden", "error": 403}
 
-            with patch("httpx.AsyncClient.get", new=AsyncMock(return_value=mock_resp_priv)):
-                res = await _try_reddit_extract(cfg, "https://www.reddit.com/r/locallama/top/?t=week", timeout=10)
-                self.assertIsNotNone(res)
-                self.assertEqual(res["method"], "reddit+forbidden")
-                self.assertIn("Private Community", res["title"])
-                self.assertIn("is a private community", res["content"])
+            async def _fake_throttle(*a, **k):
+                pass
+
+            _ex._reddit_json_request = _fake_request
+            _ex._throttle_reddit_request = _fake_throttle
+            _ex._is_reddit_json_on_cooldown = lambda: False
+
+            res = await _ex._try_reddit_extract(
+                cfg, "https://www.reddit.com/r/locallama/top/?t=week", timeout=10,
+                cookies={"reddit_session": "x", "token_v2": "y"},
+            )
+            self.assertIsNotNone(res)
+            self.assertEqual(res["method"], "reddit+forbidden")
+            self.assertIn("Private Community", res["title"])
+            self.assertIn("is a private community", res["content"])
 
             # 3. Deleted/Removed post handling
             deleted_post_json = [

@@ -133,7 +133,7 @@ services:
       - FORAGE_DEFAULT_ENGINES=google-cse,brave,bing,duckduckgo,startpage # default engines queried when search engine(s) omitted by LLMs
 #     - FORAGE_REDDIT_SESSION="your_session_cookie_here"     # optional: logged-in reddit session (quote string to escape special characters)
 #     - FORAGE_REDDIT_TOKEN_V2="your_token_v2_cookie_here"   # optional: reddit token_v2 cookie (quote string to escape special characters)
-#     - FORAGE_REDDIT_MIRROR=your-redlib-host  # tier 2 redlib mirror (set to enable tier 2)
+    #     - FORAGE_REDDIT_IMPERSONATE=chrome131  # curl_cffi impersonation for Tier 1 .json
 #     - FORAGE_REDDIT_ARCTIC_SHIFT=true        # tier 1.5 Arctic Shift archive for thread comments (default true)
       - FORAGE_AUTH_ENABLED=false              # set true if exposing to the public internet
       - FORAGE_API_KEYS=your_api_key_here      # comma-separated keys when auth is enabled
@@ -303,7 +303,7 @@ extract:
   require_max_chars: false
   max_document_bytes: 150000000  # max document download size (150 MB)
   max_response_bytes: 50000000   # max static HTML response size (50 MB)
-  reddit_mirror: null    # tier 2 redlib mirror (set to a self-hosted redlib instance to enable tier 2)
+  reddit_impersonate: "chrome131"  # curl_cffi impersonation for Tier 1 .json
   domain_overrides:
     reddit.com:
       engine: readability
@@ -344,7 +344,7 @@ All settings can be dynamically overridden via Docker environment variables with
 | `FORAGE_REDDIT_SESSION` | Authenticated `reddit_session` cookie for Reddit JSON API (enclose in quotes `"..."`) | `""` |
 | `FORAGE_REDDIT_TOKEN_V2` | Authenticated `token_v2` cookie for Reddit JSON API (enclose in quotes `"..."`) | `""` |
 | `FORAGE_REDDIT_COOKIES` | Full raw Reddit cookie string (`k=v, k2=v2`, enclose in quotes) | - |
-| `FORAGE_REDDIT_MIRROR` | Tier 2 redlib mirror (set to enable tier 2; all public mirrors are Anubis/Turnstile-blocked) | `null` |
+| `FORAGE_REDDIT_IMPERSONATE` | curl_cffi impersonation for Tier 1 .json (TLS fingerprint) | `chrome131` |
 | `FORAGE_REDDIT_ARCTIC_SHIFT` | Tier 1.5 Arctic Shift archive API for thread comments (`true`/`false`) | `true` |
 | `FORAGE_EXTRACT_MAX_DOCUMENT_SIZE` | Max size for document downloads in MB (PDF/DOCX/XLSX/PPTX/RTF) | `150` |
 | `FORAGE_EXTRACT_MAX_WEBPAGE_SIZE` | Max size for static HTML responses in MB | `50` |
