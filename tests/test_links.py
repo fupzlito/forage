@@ -91,6 +91,11 @@ class TestFileLinkScoring(unittest.TestCase):
                          "media files must not crowd out articles")
         self.assertEqual(len(urls), 2)
 
+    def test_release_tag_survives_navigation_filter(self):
+        url = "https://github.com/fupzlito/forage/releases/tag/v1.0.0"
+        html = f'<a href="{url}">Forage release version 1.0.0</a><a href="/tag/python">Python</a>'
+        self.assertEqual([link["url"] for link in extract_page_links(html, url)], [url])
+
     def test_release_assets_survive_without_article_peers(self):
         res = extract_page_links(self.RELEASE_HTML, "https://github.com/")
         names = sorted(r["url"].rsplit("/", 1)[-1] for r in res)
@@ -114,13 +119,13 @@ class TestFileLinkScoring(unittest.TestCase):
     def test_release_scores_above_plain_download(self):
         release = "https://github.com/f/o/releases/download/v1/app.tar.gz"
         plain = "https://files.example.com/assets/app.tar.gz"
-        self.assertGreater(_score(release, "Source code (tar.gz)"),
-                           _score(plain, "Source code (tar.gz)"))
+        self.assertGreater(_score(release, "Source code (tar.gz)")[0],
+                           _score(plain, "Source code (tar.gz)")[0])
 
     def test_media_ext_scores_worse_than_document(self):
         self.assertLess(
-            _score("https://e.com/p/x.mp3", "Download Episode One"),
-            _score("https://e.com/whitepaper.pdf", "Whitepaper: the state of self-hosting"),
+            _score("https://e.com/p/x.mp3", "Download Episode One")[0],
+            _score("https://e.com/whitepaper.pdf", "Whitepaper: the state of self-hosting")[0],
         )
 
 

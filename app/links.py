@@ -92,23 +92,19 @@ def _classify(url: str, text: str) -> Tuple[int, bool]:
     path = urlparse(url).path or ""
     penalty = 0
     release = bool(_RELEASE_SEG.search(path))
-    file_like = bool(
-        _DOWNLOAD_SEG.search(path) or release
-        or _FILE_QUERY.search(url)
-        or any(p.search(path) for p, _ in _FILE_TIERS)
-    )
-    matched = False
+    download = bool(_DOWNLOAD_SEG.search(path))
     for pattern, delta in _FILE_TIERS:
         if pattern.search(path):
-            penalty += delta
-            matched = True
+            penalty = delta
             break
-    if not matched and _FILE_QUERY.search(url):
-        penalty -= 5
+    else:
+        if _FILE_QUERY.search(url):
+            penalty = -5
+    file_like = download or release or penalty != 0
     if release:
         penalty += 3
     else:
-        if _DOWNLOAD_SEG.search(path):
+        if download:
             penalty -= 4
         t = text.strip()
         # Only short anchors: a real headline starting with "Watch" keeps its score.
@@ -121,7 +117,7 @@ def _classify(url: str, text: str) -> Tuple[int, bool]:
     return penalty, file_like
 
 
-def _score(url: str, text: str) -> int:
+def _score(url: str, text: str) -> Tuple[int, bool]:
     s = 0
     t = text.strip()
     if len(t) >= 30:
@@ -134,14 +130,15 @@ def _score(url: str, text: str) -> int:
         s -= 3
     if _DATE_SEG.search(url):
         s += 3
-    s += _classify(url, t)[0]
+    penalty, file_like = _classify(url, t)
+    s += penalty
     if len([p for p in urlparse(url).path.split("/") if p]) >= 2:
         s += 1
     if t.endswith((".", "?", "!")):
         s += 1
     if _SENTENCE_ANCHOR.search(t):
         s += 1
-    return s
+    return s, file_like
 
 
 def _salvage_url(url: str) -> str:
@@ -206,7 +203,7 @@ def extract_page_links(
         if not cu.startswith("http"):
             continue
         try:
-            if is_navigation_page(cu):
+            if is_navigation_page(cu) and not _RELEASE_SEG.search(urlparse(cu).path):
                 continue
         except Exception:  # noqa: BLE001
             pass
@@ -217,8 +214,8 @@ def extract_page_links(
             seen[key] = text
 
     scored = sorted(
-        ((_score(u, t), t, u) for u, t in seen.items()),
-        key=lambda x: (-x[0], -len(x[1])),
+        ((*_score(u, t), t, u) for u, t in seen.items()),
+        key=lambda x: (-x[0], -len(x[2])),
     )
     # min_score is a preference, not a gate: on pages that are not
     # article-indexes at all (GitHub releases, docs, download pages) hiding
@@ -227,5 +224,5 @@ def extract_page_links(
     # links available -- never to nav/marketing junk, which stays dropped.
     keep = [item for item in scored if item[0] >= min_score]
     if not keep:
-        keep = [item for item in scored if _classify(item[2], item[1])[1]]
-    return [{"text": t, "url": u} for _, t, u in keep[:max_links]]
+        keep = [item for item in scored if item[1]]
+    return [{"text": t, "url": u} for _, _, t, u in keep[:max_links]]
