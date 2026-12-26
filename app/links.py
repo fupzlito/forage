@@ -63,7 +63,13 @@ _SENTENCE_ANCHOR = re.compile(r"[A-Z].*[a-z] \w+ [a-z]")
 # exactly what a reader came for: documents and release artifacts only dip
 # mildly, while media/images/fonts/data sink hard. Markup extensions
 # (.html/.php/.aspx) are deliberately absent -- those ARE readable pages.
-_FILE_TIERS: Tuple[re.Pattern, int] = (
+_DOCUMENT_OR_ARCHIVE = re.compile(
+    r"\.(?:pdf|epub|mobi|azw3|djvu|cbr|cbz|xps|fb2"
+    r"|docx?|xlsx?|pptx?|csv|tsv|rtf|odt|ods|odp|key|pages|numbers"
+    r"|zip|tar|gz|tgz|bz2|xz|zst|rar|7z|iso|img|dmg|pkg|apk|deb|rpm|exe|msi|jar)"
+    r"(?:\.(?:zip|tar|gz|tgz|bz2|xz|zst))?$", re.IGNORECASE,
+)
+_FILE_TIERS: Tuple[Tuple[re.Pattern, int], ...] = (
     # Heavily penalised: not readable as text by a model or a link reader.
     (re.compile(
         r"\.(mp3|m4a|m4b|wav|ogg|oga|flac|aac|opus|aiff?a|m3u8?|pls|ram|asx"
@@ -73,12 +79,7 @@ _FILE_TIERS: Tuple[re.Pattern, int] = (
         r"$", re.IGNORECASE,
     ), -6),
     # Mildly penalised: documents and release artifacts.
-    (re.compile(
-        r"\.(?:pdf|epub|mobi|azw3|djvu|cbr|cbz|xps|fb2"
-        r"|docx?|xlsx?|pptx?|csv|tsv|rtf|odt|ods|odp|key|pages|numbers"
-        r"|zip|tar|gz|tgz|bz2|xz|zst|rar|7z|iso|img|dmg|pkg|apk|deb|rpm|exe|msi|jar)"
-        r"(?:\.(?:zip|tar|gz|tgz|bz2|xz|zst))?$", re.IGNORECASE,
-    ), -1),
+    (_DOCUMENT_OR_ARCHIVE, -1),
 )
 
 
@@ -149,6 +150,12 @@ def _salvage_url(url: str) -> str:
     job (see _classify). Returns "" for anything implausible."""
     try:
         parts = urlparse(url)
+        # Only bypass rejection for the document/archive tier or a release
+        # download. A release page, /files/ route or ?download flag is not a file.
+        if not _DOCUMENT_OR_ARCHIVE.search(parts.path) and not re.search(
+            r"/releases/download/[^/]+/[^/]+$", parts.path, re.IGNORECASE
+        ):
+            return ""
         if parts.scheme.lower() not in ("http", "https"):
             return ""
         host = parts.netloc.lower()
@@ -192,7 +199,9 @@ def extract_page_links(
                 continue
         except Exception:  # noqa: BLE001
             pass
-        ck = check_url(href)
+        # Courlan treats /tag/ as navigation. Let it validate release tags
+        # normally, including the host and scheme, without salvaging HTML.
+        ck = check_url(href, with_nav="/releases/tag/" in href.lower())
         if ck:
             cu = ck[0]
         else:

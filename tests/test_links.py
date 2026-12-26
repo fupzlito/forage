@@ -6,6 +6,7 @@ score 9; arstechnica -> 15, score 6-8; github repo -> marketing nav,
 score 5, acceptable for a non-index page).
 """
 import unittest
+from unittest.mock import patch
 
 from app.links import _score, extract_page_links
 
@@ -84,7 +85,7 @@ class TestFileLinkScoring(unittest.TestCase):
     )
 
     def test_articles_outrank_media_files(self):
-        res = extract_page_links(self.NPR_HTML, "https://npr.example")
+        res = extract_page_links(self.NPR_HTML, "https://www.npr.org")
         urls = [r["url"] for r in res]
         self.assertTrue(urls)
         self.assertFalse(any(u.endswith((".mp3", ".png")) for u in urls),
@@ -100,6 +101,16 @@ class TestFileLinkScoring(unittest.TestCase):
         res = extract_page_links(self.RELEASE_HTML, "https://github.com/")
         names = sorted(r["url"].rsplit("/", 1)[-1] for r in res)
         self.assertEqual(names, ["app.dmg", "app.tar.gz", "app.zip"])
+
+    @patch("app.links.check_url", return_value=None)
+    def test_courlan_rejection_only_salvages_documents_and_release_assets(self, _check):
+        rejected = ["/article/123456", "/files/index.html", "/releases/tag/v1", "/foo?download=1", "/logo.png"]
+        accepted = ["/report.PDF", "/bundle.tar.gz", "/org/repo/releases/download/v1/linux-arm64"]
+        for path in rejected + accepted:
+            with self.subTest(path=path):
+                html = f'<a href="{path}">A long descriptive label for a candidate link</a>'
+                results = extract_page_links(html, "https://example.org/", min_score=-100)
+                self.assertEqual(bool(results), path in accepted)
 
     def test_document_pages_keep_their_pdf(self):
         html = ('<html><body><a href="/wp-content/uploads/report.pdf"'
