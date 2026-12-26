@@ -174,6 +174,12 @@ class ExtractRequest(BaseModel):
         le=config.extract.max_content_chars,
         description="Optional maximum characters to return per URL. Truncates long pages to save context.",
     )
+    max_links: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=30,
+        description="Maximum ranked links to return per page (0 to 30, default 10). Set to 0 to omit links.",
+    )
     stream: bool = Field(
         default=False,
         description="Stream extraction results via Server-Sent Events (SSE) as each URL finishes.",
@@ -422,7 +428,8 @@ async def extract(
                 only_main_content=req.only_main_content,
                 timeout=req.timeout,
                 engine=req.engine,
-                max_chars=req.max_chars,
+                max_chars=None,
+                max_links=None,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Extract failed for %s", url)
@@ -448,8 +455,8 @@ async def extract(
     if cache_enabled:
         cached = extract_cache.get(key)
         if cached is not None and isinstance(cached, dict):
-            truncated_data = [clamp_output(r, req.max_chars) for r in cached.get("data", [])]
-            return JSONResponse(content={"success": True, "data": truncated_data}, headers={"X-Forage-Cache": "hit"})
+            limited = [clamp_output(r, req.max_chars, req.max_links or 10) for r in cached.get("data", [])]
+            return JSONResponse(content={"success": True, "data": limited}, headers={"X-Forage-Cache": "hit"})
 
     full_results = await asyncio.gather(*(_extract_one_full(u, idx + 1) for idx, u in enumerate(req.urls)))
     all_ok = all("error" not in r for r in full_results)
@@ -457,7 +464,7 @@ async def extract(
     if cache_enabled and all_ok:
         extract_cache.set(key, {"success": True, "data": full_results}, ttl=config.cache.extract.ttl)
 
-    truncated_data = [clamp_output(r, req.max_chars) for r in full_results]
+    truncated_data = [clamp_output(r, req.max_chars, req.max_links or 10) for r in full_results]
     has_success = any("error" not in r for r in full_results)
     payload = {"success": has_success, "data": truncated_data}
     header = "miss" if cache_enabled else ("bypass" if bypass else "disabled")

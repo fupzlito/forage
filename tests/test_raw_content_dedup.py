@@ -88,3 +88,53 @@ class TestClampOutput(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestClampOutputMaxLinks(unittest.TestCase):
+    def test_max_links_slices(self):
+        res = {"content": "body", "links": [{"text": "a", "url": "https://e.com/a"}, {"text": "b", "url": "https://e.com/b"}, {"text": "c", "url": "https://e.com/c"}]}
+        out = clamp_output(res, max_links=1)
+        self.assertEqual(len(out["links"]), 1)
+        self.assertEqual(out["links"][0]["url"], "https://e.com/a")
+
+    def test_max_links_zero_omits(self):
+        res = {"content": "body", "links": [{"text": "a", "url": "https://e.com/a"}]}
+        out = clamp_output(res, max_links=0)
+        self.assertNotIn("links", out)
+
+    def test_max_links_none_untouched(self):
+        res = {"content": "body", "links": [{"text": "a", "url": "https://e.com/a"}]}
+        out = clamp_output(res, max_links=None)
+        self.assertIn("links", out)
+        self.assertIs(out, res)
+
+    def test_max_chars_and_links_independent(self):
+        res = {"content": "x" * 9000, "links": [{"text": "a", "url": "https://e.com/a"}, {"text": "b", "url": "https://e.com/b"}]}
+        out = clamp_output(res, max_chars=100, max_links=1)
+        self.assertIn("[TRUNCATED at 100 of 9,000 chars]", out["content"])
+        self.assertEqual(len(out["links"]), 1)
+
+    def test_pure_no_mutation(self):
+        res = {"content": "body", "links": [{"text": "a", "url": "https://e.com/a"}]}
+        clamp_output(res, max_links=0)
+        self.assertIn("links", res)
+
+
+class TestExtractCacheBug(unittest.TestCase):
+    """Small-limit then large-limit: the cache must hold full content."""
+
+    def test_small_then_large(self):
+        # Simulate the REST handler: _extract_one_full fetches full content
+        # (max_chars=None), caches it, and clamps per-request afterwards.
+        full = {"content": "x" * 20000, "links": [{"text": str(i), "url": f"https://e.com/{i}"} for i in range(25)]}
+        # First request: max_chars=2000, max_links=5 -> cached full, limited output
+        small = clamp_output(full, max_chars=2000, max_links=5)
+        self.assertEqual(len(small["content"]), 2000 + len("\n\n[TRUNCATED at 2,000 of 20,000 chars]"))
+        self.assertEqual(len(small["links"]), 5)
+        # Second request (cache hit): max_chars=20000, max_links=30 -> full
+        large = clamp_output(full, max_chars=20000, max_links=30)
+        self.assertEqual(large["content"], "x" * 20000)
+        self.assertEqual(len(large["links"]), 25)
+        # Original full dict untouched by either clamp
+        self.assertEqual(full["content"], "x" * 20000)
+        self.assertEqual(len(full["links"]), 25)

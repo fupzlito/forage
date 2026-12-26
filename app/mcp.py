@@ -43,6 +43,7 @@ async def _extract_one(
     timeout: Optional[int] = None,
     engine: Optional[str] = None,
     max_chars: Optional[int] = None,
+    max_links: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Fetch + clamp a single URL's extraction result in one place.
 
@@ -62,9 +63,10 @@ async def _extract_one(
         timeout=timeout,
         engine=engine,
     )
-    # Per-request max_chars truncation, applied identically everywhere.
-    # clamp_output is pure (no mutation), so cached dicts stay untouched.
-    return clamp_output(result, max_chars)
+    # Per-request limits, applied identically everywhere. clamp_output is
+    # pure (no mutation), so cached dicts stay untouched. max_links
+    # defaults to 10 (the tool-level default); None means no link limit.
+    return clamp_output(result, max_chars, max_links)
 
 def _parse_urls(raw: Any) -> List[str]:
     """Normalize a urls/url argument into a list of stripped URL strings.
@@ -287,6 +289,19 @@ def get_tool_definitions(config: ForageConfig) -> List[Dict[str, Any]]:
                 "minimum": 500,
                 "maximum": config.extract.max_content_chars,
             },
+            "max_links": {
+                "type": "integer",
+                "description": render_prompt(
+                    extract_params.get(
+                        "max_links",
+                        "Maximum ranked links to return per page (0 to 30, default 10). Set to 0 to omit links.",
+                    ),
+                    context,
+                ),
+                "minimum": 0,
+                "maximum": 30,
+                "default": 10,
+            },
             "formats": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -502,6 +517,12 @@ async def execute_tool_call(
                     return {"error": "Invalid 'max_chars' parameter. Must be an integer."}
                 max_chars = None
 
+        max_links = arguments.get("max_links")
+        try:
+            max_links = max(0, min(int(max_links), 30)) if max_links is not None else 10
+        except (ValueError, TypeError):
+            max_links = 10
+
         async def _one(u: str, pos: int) -> Dict[str, Any]:
             try:
                 return await _extract_one(
@@ -516,6 +537,7 @@ async def execute_tool_call(
                     timeout=timeout,
                     engine=engine,
                     max_chars=max_chars,
+                    max_links=max_links,
                 )
             except Exception as exc:  # noqa: BLE001
                 error_msg = str(exc)
@@ -954,6 +976,11 @@ async def v1_tools_call(
                         max_chars = max(500, min(int(max_chars), config.extract.max_content_chars))
                     except (ValueError, TypeError):
                         max_chars = None
+                max_links = arguments.get("max_links")
+                try:
+                    max_links = max(0, min(int(max_links), 30)) if max_links is not None else 10
+                except (ValueError, TypeError):
+                    max_links = 10
                 formats = arguments.get("formats")
                 fmt = "html" if (formats and ("html" in formats or "raw_html" in formats)) else "markdown"
                 force_render = bool(arguments.get("force_render", False))
@@ -985,6 +1012,7 @@ async def v1_tools_call(
                             timeout=timeout,
                             engine=engine,
                             max_chars=max_chars,
+                            max_links=max_links,
                         )
                     except Exception as exc:  # noqa: BLE001
                         return {"url": u, "error": str(exc)}

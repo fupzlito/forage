@@ -49,21 +49,41 @@ from .reddit import (
 logger = logging.getLogger(__name__)
 
 
-def clamp_output(res: Dict[str, Any], max_chars: Optional[int]) -> Dict[str, Any]:
-    """Apply a per-request ``max_chars`` truncation.
+def clamp_output(
+    res: Dict[str, Any],
+    max_chars: Optional[int] = None,
+    max_links: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Apply per-request ``max_chars`` truncation and ``max_links`` slicing.
 
     Pure operator: never mutates the input, and returns the original dict
-    untouched when no clamp applies (safe to call on cached results)."""
-    if not max_chars or "content" not in res:
-        return res
-    full_len = len(res["content"])
-    if full_len <= max_chars:
-        return res
-    truncated = dict(res)
-    truncated["content"] = res["content"][:max_chars] + f"\n\n[TRUNCATED at {max_chars:,} of {full_len:,} chars]"
-    if "raw_content" in res:
-        truncated["raw_content"] = res["raw_content"][:max_chars]
-    return truncated
+    untouched when no clamp applies (safe to call on cached results).
+    Limits apply independently: ``max_chars`` truncates ``content`` (and
+    ``raw_content``), ``max_links`` slices ``res["links"]`` (0 omits the
+    key). ``None`` means no limit for that dimension.
+    """
+    truncated: Optional[Dict[str, Any]] = None
+    if max_chars and "content" in res:
+        full_len = len(res["content"])
+        if full_len > max_chars:
+            if truncated is None:
+                truncated = dict(res)
+            truncated["content"] = (
+                res["content"][:max_chars]
+                + f"\n\n[TRUNCATED at {max_chars:,} of {full_len:,} chars]"
+            )
+            if "raw_content" in res:
+                truncated["raw_content"] = res["raw_content"][:max_chars]
+    if max_links is not None and "links" in res:
+        links = res["links"]
+        if max_links == 0 or len(links) > max_links:
+            if truncated is None:
+                truncated = dict(res)
+            if max_links == 0:
+                truncated.pop("links", None)
+            else:
+                truncated["links"] = links[:max_links]
+    return truncated if truncated is not None else res
 
 
 def _raw_content_redundant(raw: str, content: str) -> bool:
@@ -1397,7 +1417,7 @@ async def extract_url(
     try:
         from .links import extract_page_links
 
-        page_links = extract_page_links(html, original_url) if isinstance(html, str) else []
+        page_links = extract_page_links(html, original_url, max_links=30) if isinstance(html, str) else []
     except Exception:  # noqa: BLE001
         page_links = []
 

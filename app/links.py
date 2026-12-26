@@ -212,7 +212,7 @@ def extract_page_links(
                 continue
         except Exception:  # noqa: BLE001
             pass
-        text = " ".join("".join(a.itertext()).split())
+        text = " ".join("".join(a.itertext()).split())[:200]
         key = cu.rstrip("/")
         prev = seen.get(key)
         if prev is None or len(text) > len(prev):
